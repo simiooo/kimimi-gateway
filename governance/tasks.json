@@ -23,7 +23,7 @@
       "worktree": "/mnt/game/kimi-wt/client/protocol-composer",
       "owner": "fl-protocol",
       "model": "StepFun/deepseek-v4.1-flash",
-      "status": "in_progress",
+      "status": "verified",
       "dependsOn": []
     },
     {
@@ -34,7 +34,7 @@
       "worktree": "/mnt/game/kimi-wt/client/core-db",
       "owner": "fl-infra",
       "model": "StepFun/deepseek-v4.1-flash",
-      "status": "in_progress",
+      "status": "verified",
       "dependsOn": []
     },
     {
@@ -205,6 +205,14 @@
       ],
       "mergeStatus": "merged to main",
       "commit": "8c66fa4"
+    },
+    {
+      "id": "GW-SS1",
+      "title": "internal/sessions full lifecycle, fork, undo, queue and ACL",
+      "branch": "feat/sessions",
+      "worktree": "/mnt/game/kimi-wt/gateway/sessions",
+      "owner": "agent-538",
+      "status": "in_progress"
     }
   ]
 }

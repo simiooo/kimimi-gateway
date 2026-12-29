@@ -25,7 +25,7 @@
 | `internal/autorecover` | autoHealer 六道闸、`recovery_records` PK 抢占（可新增 DAO 表见迁移规则）、B-1 `:continue` 与 B-2 结构化 prompt 恢复、上下文超限 compact→continue 编排、`pending_context_notes` 原子领取与重投上限、`hook-relay` 客户端与受管 `config.toml` 标记块安装/卸载 | 待分配（`internal/autorecover`，也可含 `internal/hooks` 子目录） |
 | `internal/sync` | 会话通道 `event_journal`（局部 `seq`+`epoch`+`cursor`+`head_marker`）、`sub.sync`/catchup/snapshot 组装、`sync.digest` 对账、列表 `list_rev` 增量与 `session_summary.updated` 列表投影（`busy`/审批/未读/项目聚合图标计数） | 待分配（`internal/sync`） |
 | `internal/ws` 或 `internal/gatewayws` | 对手机端 WSS `/api/v1/ws` 服务：JWT/子协议鉴权、连接注册表与心跳 ping/pong、逻辑 channel 信封路由（sync/collab/presence/admin）、同步流与 collab Yjs Sync/Awareness 转发、Presence 在线列表与超时清理、权限撤销强制退订与踢下线、慢客户端背压隔离 | 待分配（`internal/gatewayws`） |
-| `internal/adminapi` | `/admin/overview`、`process:*`（接 supervisor）、`connections` 列表与踢下线、`events` 治理环与查询、`diagnostics:*` 打包 zip、`logs` tail/subscribe、`queues` 查询/重试、`:resubscribe` | 待分配（`internal/adminapi`） |
+| `internal/adminapi` | `/admin/*` 全接口 + `/jobs:query`/`jobs/{id}:cancel`/`:retry` + `/outbox/{prompt_id}` | 已在 main（CTO 实现；`Jobs()` 与 `Events()` 供 WS/其他异步任务共享上报 `job.updated` 与治理事件） |
 | `internal/httpapi` 或 `cmd/kimi-gateway` | 根装配与代理白名单兜底：flock→Open→Migrate→River→handlers 挂载→优雅停机、`42212` 默认拒绝代理、`POST /sessions` 与 `:fork`/`:compact` 等 Gateway 接管路由优先级测试 | CTO 装配工单专用 |
 
 ## SQL 迁移编号规则（防并行分支迁移冲突）
