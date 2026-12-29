@@ -114,6 +114,16 @@
       "model": "StepFun/deepseek-v4.1-flash",
       "status": "in_progress",
       "dependsOn": []
+    },
+    {
+      "id": "GW-L1",
+      "title": "Fine-grained locks L1-L5 (leases, timingwheel TTL, field revs, queue rev, interaction CAS)",
+      "branch": "feat/locks",
+      "worktree": "/mnt/game/kimi-wt/gateway/locks",
+      "owner": "gw-locks",
+      "model": "StepFun/deepseek-v4.1-flash",
+      "status": "in_progress",
+      "dependsOn": []
     }
   ]
 }
