@@ -50,6 +50,12 @@ func TestServeProbesMetricsAuthAndLock(t *testing.T) {
 	cfg := config.Default()
 	cfg.Server.DataDir = t.TempDir()
 	cfg.Database.MaxOpenConns = 1
+	// Isolate upstream token lookup to a temp home so the test never reads the
+	// real ~/.kimi-code directory.
+	cfg.Upstream.HomeDir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(cfg.Upstream.HomeDir, "server.token"), []byte("test-upstream-token\n"), 0o600); err != nil {
+		t.Fatalf("write temp server token: %v", err)
+	}
 
 	baseURL, cancel, done := startTestServe(t, cfg)
 	client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 3 * time.Second}
