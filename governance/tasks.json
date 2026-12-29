@@ -112,8 +112,10 @@
       "worktree": "/mnt/game/kimi-wt/gateway/supervisor",
       "owner": "gw-supervisor",
       "model": "StepFun/deepseek-v4.1-flash",
-      "status": "in_progress",
-      "dependsOn": []
+      "status": "verified",
+      "dependsOn": [],
+      "commit": "53e5266",
+      "mergeStatus": "merged to main"
     },
     {
       "id": "GW-L1",
@@ -124,6 +126,32 @@
       "model": "StepFun/deepseek-v4.1-flash",
       "status": "in_progress",
       "dependsOn": []
+    },
+    {
+      "id": "GW-PV1",
+      "title": "Preview manifest, ticket auth, path policy, MD/image/source range stream and future Office/CAD extension stubs",
+      "branch": "feat/preview",
+      "worktree": "/mnt/game/kimi-wt/gateway/preview",
+      "owner": "gw-preview",
+      "model": "StepFun/deepseek-v4.1-flash",
+      "status": "in_progress",
+      "dependsOn": [
+        "GW-T1"
+      ]
+    },
+    {
+      "id": "GW-D1",
+      "title": "Prompt delivery orchestrator (checkpoints, upstream_prompt_id rotation, reconcile, fixed body retry, TTL, compensation hooks)",
+      "branch": "feat/delivery",
+      "worktree": "/mnt/game/kimi-wt/gateway/delivery",
+      "owner": "gw-delivery",
+      "model": "StepFun/deepseek-v4.1-flash",
+      "status": "in_progress",
+      "dependsOn": [
+        "GW-S1",
+        "GW-U1",
+        "GW-C1"
+      ]
     }
   ]
 }
