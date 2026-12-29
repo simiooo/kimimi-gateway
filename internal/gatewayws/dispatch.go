@@ -88,17 +88,17 @@ func (h *Hub) dispatch(c *ClientConn, env *protocol.Envelope) {
 			h.sendResponse(c, env.RequestID, 50301, "sync engine not configured", nil, nil)
 			return
 		}
+		// Hold the connection outbound lock across HandleSubSync and enqueueing its
+		// returned handshake frames so realtime Deliver frames cannot interleave ahead.
+		c.sendMu.Lock()
 		frames, err := h.cfg.Sync.HandleSubSync(ctx, c.Principal, c.ID, payloadMap(env.Payload))
 		if err != nil {
+			c.sendMu.Unlock()
 			h.sendResponse(c, env.RequestID, codeFromErr(err), err.Error(), nil, nil)
 			return
 		}
-		for _, f := range frames {
-			if f.Channel == "" {
-				f.Channel = protocol.ChannelSync
-			}
-			h.sendOutFrame(c, f)
-		}
+		h.sendOutFramesBatchLocked(c, frames)
+		c.sendMu.Unlock()
 
 	case string(protocol.MsgUnsub):
 		if h.cfg.Sync != nil {

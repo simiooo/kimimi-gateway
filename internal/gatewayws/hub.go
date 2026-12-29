@@ -127,13 +127,13 @@ type ClientConn struct {
 	once    sync.Once
 	closeCd atomic.Int64
 
+	sendMu          sync.Mutex // outbound ordering across handshake batch and Deliver
 	roomsMu         sync.Mutex
 	rooms           map[string]*peerRoomSub // keyed by canonical roomKey
 	adminMu         sync.Mutex
 	adminDiagCancel context.CancelFunc
 	adminLogs       bool
 	adminEvents     bool
-	closed          bool // guarded by hub.mu or roomsMu? use closedFlag atomic
 	closedFlag      atomic.Bool
 	lastActiveMs    atomic.Int64
 }
@@ -159,6 +159,7 @@ type Hub struct {
 	byUser map[string]map[string]bool // userID -> set of connID
 
 	roomsMu sync.RWMutex
+	sendMu  sync.Mutex // serializes handshake batches and concurrent Deliver writes into out
 	rooms   map[string]*roomState
 
 	ingestCh  chan upstreamIngest
@@ -442,6 +443,13 @@ func (h *Hub) Close() error {
 }
 
 func (h *Hub) sendRaw(c *ClientConn, b []byte) bool {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	return h.sendRawLocked(c, b)
+}
+
+// sendRawLocked enqueues without acquiring c.sendMu; caller must hold c.sendMu.
+func (h *Hub) sendRawLocked(c *ClientConn, b []byte) bool {
 	if c.closedFlag.Load() {
 		return false
 	}
@@ -464,6 +472,22 @@ func (h *Hub) sendRaw(c *ClientConn, b []byte) bool {
 
 func (h *Hub) sendOutFrame(c *ClientConn, f OutFrame) bool {
 	return h.sendEnvelope(c, f.toEnvelope())
+}
+
+func (h *Hub) sendOutFramesBatchLocked(c *ClientConn, frames []OutFrame) {
+	for _, f := range frames {
+		if f.Channel == "" {
+			f.Channel = protocol.ChannelSync
+		}
+		env := f.toEnvelope()
+		b, err := json.Marshal(env)
+		if err != nil {
+			continue
+		}
+		if !h.sendRawLocked(c, b) {
+			return
+		}
+	}
 }
 
 func (h *Hub) sendEnvelope(c *ClientConn, env protocol.Envelope) bool {
