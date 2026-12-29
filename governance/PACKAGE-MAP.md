@@ -27,7 +27,7 @@
 | `internal/sync` | 会话通道 `event_journal`（局部 `seq`+`epoch`+不透明游标+head_marker）、`sub.sync`/catchup/snapshot/digest、列表 `list_rev` 增量与 `/api/v1/sync/list`、`session_summary.updated` 投影（活动/审批/未读/子 agent 图标计数） | GW-SY1 在途（分支 `feat/sync`，迁移 `0006_sync`） |
 | `internal/ws` 或 `internal/gatewayws` | 对手机端 WSS `/api/v1/ws` 服务 | 已在 main（CTO 实现，`NewHub`/`NewHTTPHandler`/`TaskForwardFromPool`；`SyncBridge` 适配 `internal/sync` 后在总装接线） |
 | `internal/adminapi` | `/admin/*` 全接口 + `/jobs:query`/`jobs/{id}:cancel`/`:retry` + `/outbox/{prompt_id}` | 已在 main（CTO 实现；`Jobs()` 与 `Events()` 供 WS/其他异步任务共享上报 `job.updated` 与治理事件） |
-| `internal/httpapi` 或 `cmd/kimi-gateway` | 根装配与代理白名单兜底：flock→Open→Migrate→River→handlers 挂载→优雅停机、`42212` 默认拒绝代理、`POST /sessions` 与 `:fork`/`:compact` 等 Gateway 接管路由优先级测试 | CTO 装配工单专用 |
+| `internal/httpapi` 与 `cmd/kimi-gateway` | 根装配与代理白名单兜底、CLI 子命令 | GW-ASM1 在途（分支 `feat/assembly`，专属所有权；另允许在 `internal/config` 新增可选字段不得改既有字段） |
 
 ## SQL 迁移编号规则（防并行分支迁移冲突）
 - 并行工单**不要直接改 `internal/store/migrations/sqlite/0001_init.*` 和 `postgres/0001_init.*`**。
