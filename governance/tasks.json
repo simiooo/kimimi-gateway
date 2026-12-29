@@ -102,6 +102,16 @@
       "dependsOn": [
         "GW-S1"
       ]
+    },
+    {
+      "id": "GW-P1",
+      "title": "Supervisor process lifecycle, graceful group stop, probes, circuit breaker and sd_notify",
+      "branch": "feat/supervisor",
+      "worktree": "/mnt/game/kimi-wt/gateway/supervisor",
+      "owner": "gw-supervisor",
+      "model": "StepFun/deepseek-v4.1-flash",
+      "status": "in_progress",
+      "dependsOn": []
     }
   ]
 }
