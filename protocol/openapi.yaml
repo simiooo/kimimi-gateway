@@ -1,0 +1,4433 @@
+openapi: 3.1.0
+info:
+  title: Kimi Gateway Protocol
+  version: 1.0.0
+  description: |
+    Gateway ↔ App REST/WS 契约单一事实来源（SSOT），依据 docs/PLAN.md v1.5 §22.5(A)/(B)/(C) 冻结。
+
+    通用约定：
+    - 所有 Gateway 自有 REST 端点带 `/api/v1` 前缀；健康探针 `/healthz`、`/readyz` 不带前缀。
+    - 统一响应包络为 `{code:int, msg:string, data:any, request_id:string, details?:object}`；成功时 `code == 0`，业务错误透传上游数字 code 或使用 Gateway 专属 `42xxx` 段。字符串语义标签（如 `LOCKED`、`FIELD_CONFLICT`）放 `details.reason`，顶层 `code` 恒为整数。
+    - 时间字段：Gateway 自建 Unix 毫秒时间戳统一使用 `_ms` 后缀整数；`JobInfo.created_at`/`updated_at` 按 §17.3 已冻结结构保持字符串（ISO-8601 / RFC3339）格式，不携带 `_ms` 后缀。
+    - `cursor` 为不透明字符串，客户端严禁解析其内容，只能原样持久化并在下次 `sub.sync` / `sync.digest` 时带回。
+    - `Idempotency-Key`：所有非幂等 POST/PUT 写请求携带客户端生成的 ULID Header；网络超时自动重试必须复用同一个 ULID；同 key 不同 body 返回 409 `code:42002`。处于 `in_flight` 的同 key 并发请求最多挂起 8s，超时返回 HTTP 202 + `code:0` + `{state:'in_progress', idem_key}` 并附 `Retry-After: 2`；`202` 异步受理结果同样落入幂等缓存并回放同一 `job_id`。
+    - 双响应兼容：支持「快同步慢异步」的接口（如 `prompts:commit`、`sessions:fork`、`POST /sessions`）客户端必须同时处理 `200`（内联结果）与 `202`（含 `job_id`）。
+    - WebSocket 控制帧契约见 `protocol/ws-protocol.schema.json`，WSS 端点 `/api/v1/ws`，信封 `{type, request_id?, channel, payload?, bin?}`。
+    - 未知字段客户端必须忽略；未列出的上游 `/api/v1/*` 路径与方法默认拒绝（HTTP 403 + `code:42012`）。
+  license:
+    name: Proprietary
+servers:
+  - url: http://127.0.0.1:18800
+    description: Gateway 本地默认监听地址
+security:
+  - bearerAuth: []
+paths:
+  '/healthz':
+    get:
+      operationId: healthz
+      summary: Liveness 探针
+      security: []
+      responses:
+        '200':
+          description: Gateway 自身健康
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+  '/readyz':
+    get:
+      operationId: readyz
+      summary: Readiness 探针
+      security: []
+      responses:
+        '200':
+          description: 上游与 DB 就绪
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadyResponse'
+        '503':
+          description: 未就绪
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadyResponse'
+  '/api/v1/auth/bootstrap':
+    post:
+      operationId: authBootstrap
+      summary: 首次初始化首个 admin（一次性 bootstrap token）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BootstrapRequest'
+      responses:
+        '200':
+          description: 初始化成功，返回登录会话
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSessionResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/auth/login':
+    post:
+      operationId: authLogin
+      summary: 用户名密码登录
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: 登录成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSessionResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/auth/refresh':
+    post:
+      operationId: authRefresh
+      summary: refresh token 轮换
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: 轮换成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSessionResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/auth/logout':
+    post:
+      operationId: authLogout
+      summary: 登出并吊销 refresh token
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogoutRequest'
+      responses:
+        '200':
+          description: 登出成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimpleOkResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/auth/register':
+    post:
+      operationId: authRegister
+      summary: 使用邀请码注册新用户
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '200':
+          description: 注册成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSessionResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/auth/pairing':
+    get:
+      operationId: authGetPairing
+      summary: 获取配对二维码内容（内网/已登录）
+      parameters:
+        - name: device_name
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 配对码
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PairingInfoResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/auth/pair':
+    post:
+      operationId: authPair
+      summary: 使用一次性配对码注册或换登录 token
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PairRequest'
+      responses:
+        '200':
+          description: 配对成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSessionResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/auth/change-password':
+    post:
+      operationId: authChangePassword
+      summary: 修改自己的密码
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+      responses:
+        '200':
+          description: 修改成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimpleOkResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/auth/me':
+    get:
+      operationId: authMe
+      summary: 当前登录用户信息
+      responses:
+        '200':
+          description: 当前用户
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/admin/invites':
+    get:
+      operationId: adminListInvites
+      summary: 查询邀请码列表（系统 admin）
+      responses:
+        '200':
+          description: 邀请码列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InviteListResponse'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: adminCreateInvite
+      summary: 创建邀请码（可预置 project_grants）
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InviteCreateRequest'
+      responses:
+        '200':
+          description: 创建成功（明文邀请码仅本次返回）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InviteResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/admin/invites/{invite_id}':
+    delete:
+      operationId: adminDeleteInvite
+      summary: 作废邀请码
+      parameters:
+        - name: invite_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 已作废
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InviteDeleteResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/gateway/info':
+    get:
+      operationId: getGatewayInfo
+      summary: 纯 Gateway 自描述信息
+      responses:
+        '200':
+          description: Gateway 信息
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayInfoResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/meta':
+    get:
+      operationId: getMeta
+      summary: 上游 /meta 透传兼容 + Gateway 扩展字段
+      description: 完整保留上游 data 全部原生字段与类型（含 capabilities 布尔位对象），仅额外追加 gateway_version 与 gateway_instance_id。
+      responses:
+        '200':
+          description: meta
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetaResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sync/list':
+    get:
+      operationId: syncList
+      summary: 项目/会话列表增量拉取
+      parameters:
+        - name: since_rev
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+            default: 0
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+          description: 不透明游标（可选，兼容客户端携带）
+      responses:
+        '200':
+          description: 增量变更集合
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncListResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/projects':
+    get:
+      operationId: listProjects
+      summary: Gateway 聚合项目视图（ACL 过滤、归档与聚合活动计数）
+      description: 仅返回当前用户可见的项目；未认领资源默认按 tenancy.unclaimed_policy（默认 admin_only）过滤。项目聚合活动计数字段来自 list_projection。
+      parameters:
+        - name: include_archived
+          in: query
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: 项目列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectListResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/projects/{workspace_id}/members':
+    get:
+      operationId: listProjectMembers
+      summary: 列出项目 ACL 成员与角色
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      responses:
+        '200':
+          description: 成员列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectMembersResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/projects/{workspace_id}/members/{user_id}':
+    put:
+      operationId: putProjectMember
+      summary: 添加或修改项目成员角色（项目 owner）
+      description: 最后一个 owner 不得降级或移除（否则返回 409 字段冲突类错误）。
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/UserId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PutProjectMemberRequest'
+      responses:
+        '200':
+          description: 成员已更新
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectMemberResponse'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteProjectMember
+      summary: 移除项目成员（吊销其该项目的会话订阅权限）
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: 已移除
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimpleOkResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/projects/{workspace_id}/join-requests':
+    get:
+      operationId: listJoinRequests
+      summary: 查看项目加入申请（项目 owner）
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [pending, approved, rejected]
+      responses:
+        '200':
+          description: 加入申请列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JoinRequestsResponse'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createJoinRequest
+      summary: 申请加入项目
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JoinRequestCreate'
+      responses:
+        '200':
+          description: 申请记录（重复申请返回已存在的 pending 行）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JoinRequestResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/join-requests/{req_id}:approve':
+    post:
+      operationId: approveJoinRequest
+      summary: 审批通过加入申请（项目 owner）
+      parameters:
+        - $ref: '#/components/parameters/ReqId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: 已通过
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JoinRequestResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/join-requests/{req_id}:reject':
+    post:
+      operationId: rejectJoinRequest
+      summary: 审批拒绝加入申请（项目 owner）
+      parameters:
+        - $ref: '#/components/parameters/ReqId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: 已拒绝
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JoinRequestResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/projects/{workspace_id}:archive':
+    post:
+      operationId: archiveProject
+      summary: 项目软归档（项目 owner）
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: 已归档
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectArchiveResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/projects/{workspace_id}:restore':
+    post:
+      operationId: restoreProject
+      summary: 恢复软归档项目（项目 owner）
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: 已恢复
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectArchiveResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions':
+    get:
+      operationId: listSessions
+      summary: 会话列表（ACL 过滤 + 分页/过滤）
+      description: 非 admin 请求强制与可见项目集合求交集，结果再逐条过 session_acl；不可见返回空分页，绝不返回未认领私有会话。
+      parameters:
+        - name: workspace_id
+          in: query
+          schema:
+            type: string
+        - name: archived
+          in: query
+          schema:
+            type: boolean
+        - name: archived_only
+          in: query
+          schema:
+            type: boolean
+        - name: include_archive
+          in: query
+          schema:
+            type: boolean
+        - name: has_prompt
+          in: query
+          schema:
+            type: boolean
+        - name: busy
+          in: query
+          schema:
+            type: boolean
+        - name: activity
+          in: query
+          schema:
+            type: string
+            enum: [idle, turn, background]
+        - name: updated_after
+          in: query
+          schema:
+            type: string
+        - name: updated_before
+          in: query
+          schema:
+            type: string
+        - name: query
+          in: query
+          schema:
+            type: string
+        - name: sort
+          in: query
+          schema:
+            type: string
+        - name: view
+          in: query
+          schema:
+            type: string
+            enum: [flat, by_workspace]
+        - name: page_token
+          in: query
+          schema:
+            type: string
+        - name: before_id
+          in: query
+          schema:
+            type: string
+        - name: after_id
+          in: query
+          schema:
+            type: string
+        - name: page_size
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: 会话分页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionListResponse'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createSession
+      summary: Gateway 接管新建会话（draft_ulid / Idempotency-Key 幂等）
+      description: 上游 POST /sessions 无幂等键；Gateway 强制以 draft_ulid 或 Idempotency-Key 在 draft_session_bindings 占位去重。3s 内完成返回 200，超时转 202 {job_id}。
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSessionRequest'
+      responses:
+        '200':
+          description: 会话已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateSessionResponse'
+        '202':
+          description: 异步创建中
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateSessionAcceptedResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{session_id}':
+    get:
+      operationId: getSession
+      summary: 会话详情（含 Gateway 聚合投影字段）
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: 会话
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{session_id}/profile':
+    post:
+      operationId: updateSessionProfile
+      summary: 改名 / metadata / agent_config 字段级期望版本更新
+      description: L3/L4 乐观锁；expected_field_rev 针对 agent_config 单字段，expected_metadata_rev 针对标题与 metadata；当前值已等于目标值时 no-op 幂等成功。
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProfileUpdateRequest'
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileUpdateResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}/acl':
+    get:
+      operationId: getSessionAcl
+      summary: 获取会话级 ACL（会话 owner / 项目 owner）
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+      responses:
+        '200':
+          description: 会话 ACL
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionAclResponse'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: putSessionAcl
+      summary: 设置会话级 ACL（inherited 或自定义 members）
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionAclUpdateRequest'
+      responses:
+        '200':
+          description: 会话 ACL 已更新
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionAclResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}:markRead':
+    post:
+      operationId: markSessionRead
+      summary: 标记会话已读并跨本用户多设备同步消除未读点
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MarkReadRequest'
+      responses:
+        '200':
+          description: 已读状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarkReadResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}:archive':
+    post:
+      operationId: archiveSession
+      summary: 归档会话（动作白名单）
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+      responses:
+        '200':
+          description: 已归档
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionActionResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}:restore':
+    post:
+      operationId: restoreSession
+      summary: 恢复会话（动作白名单）
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+      responses:
+        '200':
+          description: 已恢复
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionActionResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}:delete':
+    post:
+      operationId: deleteSession
+      summary: 删除会话（动作白名单，L1 lifecycle 锁）
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: 已删除
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionActionResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}:compact':
+    post:
+      operationId: compactSession
+      summary: 手动压缩上下文（L1 compact 锁 + prompt_id + Idempotency-Key）
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompactRequest'
+      responses:
+        '200':
+          description: 受理结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompactResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}:undo':
+    post:
+      operationId: undoSession
+      summary: 撤销（删除 turn_id 及其之后所有轮次，L1 history 锁）
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UndoRequest'
+      responses:
+        '200':
+          description: 已撤销
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UndoResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}:takeover':
+    post:
+      operationId: takeoverSession
+      summary: 申请接管被 TUI / 其他实例占用的会话（L0 / L1 lifecycle）
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TakeoverRequest'
+      responses:
+        '200':
+          description: 接管结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TakeoverResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}:btw':
+    post:
+      operationId: btwSession
+      summary: 创建侧聊（Side Chat）只读子 agent
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BtwRequest'
+      responses:
+        '200':
+          description: 新侧聊 agent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BtwResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}/agents/{aid}:close':
+    post:
+      operationId: closeSessionAgent
+      summary: 关闭侧聊 agent
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+        - $ref: '#/components/parameters/Aid'
+      responses:
+        '200':
+          description: 已关闭
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimpleOkResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}/prompts:commit':
+    post:
+      operationId: commitPrompt
+      summary: 发送消息统一入口（payload_source 判别 + 草稿原子消费 + outbox 幂等）
+      description: |
+        `payload_source` 为显式判别字段：
+        - `consume_room`（在线默认）：先在 room.mu 内应用 `client_yjs_update` 合并进权威 Y.Doc，再读取文本/附件/技能并原子消费；`client_yjs_update` 为 base64 编码的 Yjs update（上限 2MiB）。
+        - `fixed_payload`（离线待发/失败重投）：直接使用请求携带的固定 `content`/`skills` 快照投递，不二次消费草稿；可选 `client_yjs_update` 仅用于把离线期间新写的草稿字合并上云。
+        同一 `prompt_id` 固定 body 幂等；`consume_room` 临界区结果为空白且无附件无 skills 时返回 40001 `nothing to send` 且不创建 outbox。
+        6s 内拿到上游 ack 返回 200 `{state:'submitted', accepted_as}`；超时返回 202 `{state:'dispatching', job_id}`，后续由 WS `prompt_delivery` 推送。
+        `agent_id` 缺省 `'main'`；侧聊传 `btwAgentId`。
+        响应附带 `updated_doc_state`（消费完成后的 Y.encodeStateAsUpdate，base64），发起端应 applyUpdate 而非替换本地 Y.Doc。
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PromptCommitRequest'
+      responses:
+        '200':
+          description: 已受理并获得上游 ack（快路径）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromptCommitResponse'
+        '202':
+          description: Gateway 已受理，后台 River 投递中（慢路径）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromptCommitAcceptedResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}:stop':
+    post:
+      operationId: stopSession
+      summary: 统一停止接口（scope active / all_pending，先撤队列再 cancel）
+      description: |
+        `all_pending` 在 queue_stop 锁内先快照队列、并发撤回 queued prompt（:abort，40402 幂等跳过），再调上游 `:cancel`。
+        `include_gateway_outbox` 默认 false：不静默丢弃 Gateway 未投递 outbox；响应返回 `gateway_outbox_pending_count` 供客户端提示一键撤回（调用 `POST /api/v1/sessions/{sid}/outbox:withdraw`）。为 true 时先在锁内将 pending outbox CAS 置为 `withdrawn`，对 dispatching 行走 withdraw_requested 补撤流程。
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StopSessionRequest'
+      responses:
+        '200':
+          description: 停止结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StopSessionResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}:fork':
+    post:
+      operationId: forkSession
+      summary: Gateway 封装分叉（clone / fork_after / fork_to_edit）
+      description: |
+        mode 为显式判别联合：
+        - `clone`：上游 `:fork {title, metadata}`（不传 turn_index），忽略 turn_id。
+        - `fork_after` / `fork_to_edit`：`turn_id` 必填，Gateway 拉最新 turns 解析该 turn 的 turn_number 作为上游 turn_index。
+        - `fork_to_edit` 依次执行 fork → `:undo`（捕获 40911 优雅降级 trimmed=false）→ 种子写入新会话个人草稿；期间新会话标 `preparing_fork` 拒绝 `commit_send`。
+        强制 `Idempotency-Key` + fork_operations 步骤检查点断点续作，同 key 永远复用同一 new_session_id；202 响应同样缓存回放同一 job_id。
+        新会话继承源会话项目 ACL 与会话级 ACL。
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForkSessionRequest'
+      responses:
+        '200':
+          description: 分叉完成
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ForkSessionResponse'
+        '202':
+          description: 分叉异步进行中
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ForkSessionAcceptedResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}/agents/{aid}/queue:order':
+    post:
+      operationId: queueOrder
+      summary: 队列原子批量排序（relative / reorder）
+      description: |
+        在 per-session `queue_order` 串行锁内执行，最优最少 move（LCS 锚点算法，次数等于 n - |LCS|），执行期间合并上游中间 queue 帧，结束后广播一次权威快照。
+        `mode: relative` 需要 `prompt_id`；`before_prompt_id` 省略或空字符串表示移到队尾（转换给上游时省略字段）。
+        `mode: reorder` 需要 `ordered_prompt_ids`；对并发新增项做交集重排并保留在队尾。
+        `base_queue_rev` 过期时按意图锚点 rebase；锚点/目标已不在队列返回 `applied:false, reason:'prompt_started_or_gone'` + 最新快照。
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+        - $ref: '#/components/parameters/Aid'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QueueOrderRequest'
+      responses:
+        '200':
+          description: 排序结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueueOrderResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}/agents/{aid}/queue/{prompt_id}:abort':
+    post:
+      operationId: queueAbort
+      summary: 撤回单个队列项（兼容上游 queue/:abort）
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+        - $ref: '#/components/parameters/Aid'
+        - $ref: '#/components/parameters/PromptId'
+      responses:
+        '200':
+          description: 撤回结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueueAbortResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}/agents/{aid}/queue/{prompt_id}:move':
+    post:
+      operationId: queueMove
+      summary: 单条队列移动（兼容上游 queue/:move，body 仅 before_prompt_id）
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+        - $ref: '#/components/parameters/Aid'
+        - $ref: '#/components/parameters/PromptId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QueueMoveRequest'
+      responses:
+        '200':
+          description: 移动结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueueOrderResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}/interactions/{interaction_id}':
+    post:
+      operationId: respondInteraction
+      summary: 审批 / 问答回复（L5 单飞 + 结果缓存）
+      description: 同 decision 幂等成功；不同 decision 返回 409 `code:42006`（details 含 decided_by/outcome）；已处理返回等价 40902 收敛。
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+        - name: interaction_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InteractionRespondRequest'
+      responses:
+        '200':
+          description: 回复结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InteractionRespondResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/drafts':
+    get:
+      operationId: listDrafts
+      summary: 当前用户的个人草稿与参与共享草稿摘要列表（草稿箱跨设备）
+      parameters:
+        - name: scope_type
+          in: query
+          schema:
+            type: string
+            enum: [session, new_session]
+        - name: session_id
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 草稿摘要列表（草稿内容本体经 WS collab Yjs Sync 获取）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DraftListResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/attachments/{client_file_id}':
+    put:
+      operationId: putAttachment
+      summary: 上传文件原件到 Gateway（client_file_id 幂等，支持 Upload-Offset 断点续传）
+      description: 流式二进制上传，单文件默认上限 200MiB（超限 413 `code:42008`）。同 client_file_id 并发上传单飞合并；Upload-Offset 以 DB 偏移 CAS 校验。
+      parameters:
+        - $ref: '#/components/parameters/ClientFileId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - name: Upload-Offset
+          in: header
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+          description: 断点续传起始字节偏移；省略表示从 0 开始整包上传
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: 上传状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentUploadResponse'
+        default:
+          $ref: '#/components/responses/Error'
+    get:
+      operationId: getAttachment
+      summary: 查询附件在 Gateway 的转存进度与上游 file_id 状态
+      parameters:
+        - $ref: '#/components/parameters/ClientFileId'
+      responses:
+        '200':
+          description: 附件状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentUploadResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/attachments/{client_file_id}/thumb':
+    get:
+      operationId: getAttachmentThumb
+      summary: 获取 Gateway 生成的缩略图（支持 If-None-Match 304）
+      parameters:
+        - $ref: '#/components/parameters/ClientFileId'
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 缩略图字节流
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            image/*:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: 未修改
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/preview/manifest':
+    post:
+      operationId: createPreviewManifest
+      summary: 统一预览清单（返回 PreviewManifest，artifacts URL 附短期 ticket）
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PreviewManifestRequest'
+      responses:
+        '200':
+          description: 预览清单
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreviewManifestResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/preview/file':
+    get:
+      operationId: getPreviewFile
+      summary: 带票资源流（图片、文本分块 Range、未来分页/瓦片）
+      description: 唯一票据流路径。ticket 为 HMAC-SHA256 短期票据，绑定单个目标 realpath 白名单校验结果 + 文件类型 + 5 分钟有效期 + 仅允许 GET；支持 Range（206）与 ETag/If-None-Match（304）。票据过期返回 401（详情 reason=ticket_expired），客户端重新调 manifest 重试一次。
+      parameters:
+        - name: ticket
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: Range
+          in: header
+          required: false
+          schema:
+            type: string
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 资源字节流
+          headers:
+            ETag:
+              schema:
+                type: string
+            Accept-Ranges:
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '206':
+          description: Range 部分内容
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: 未修改
+        '401':
+          description: 票据过期/无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/files/{file_id}':
+    get:
+      operationId: getFile
+      summary: 鉴权代理上游文件下载（支持 Range 与 304）
+      description: 校验用户对该文件所属会话的权限；上游文件过期返回 41003。
+      parameters:
+        - name: file_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: Range
+          in: header
+          required: false
+          schema:
+            type: string
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 文件字节流
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '206':
+          description: Range 部分内容
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: 未修改
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}/media/{file_id}':
+    get:
+      operationId: getSessionMedia
+      summary: 鉴权代理上游会话媒体读取（支持 Range 与 304）
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+        - name: file_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: Range
+          in: header
+          required: false
+          schema:
+            type: string
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 媒体字节流
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '206':
+          description: Range 部分内容
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: 未修改
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/jobs:query':
+    post:
+      operationId: queryJobs
+      summary: 批量查询任务状态（断线重连对账，单次上限 200）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JobQueryRequest'
+      responses:
+        '200':
+          description: 任务列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobQueryResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/jobs/{job_id}:cancel':
+    post:
+      operationId: cancelJob
+      summary: 取消任务（校验发起人或 admin 权限）
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+      responses:
+        '200':
+          description: 取消结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobActionResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/jobs/{job_id}:retry':
+    post:
+      operationId: retryJob
+      summary: 手动重试任务（校验发起人或 admin 权限）
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: 重试结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobActionResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/outbox/{prompt_id}':
+    get:
+      operationId: getOutboxPrompt
+      summary: 按业务 prompt_id 查询 Gateway outbox 当前投递状态
+      description: 供客户端杀进程恢复后（本地只有 prompt_id 没有 job_id）对账乐观气泡。
+      parameters:
+        - $ref: '#/components/parameters/PromptId'
+      responses:
+        '200':
+          description: outbox 状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OutboxPromptResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}/outbox:withdraw':
+    post:
+      operationId: withdrawSessionOutbox
+      summary: 批量撤回 Gateway 未投递 outbox（供 :stop 一键撤回调用）
+      description: pending 行 CAS 置为 withdrawn；dispatching 行标记 withdraw_requested 并进入补撤核对（可能已送达，如实返回）。撤回原文追加回发起人个人草稿。
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WithdrawOutboxRequest'
+      responses:
+        '200':
+          description: 撤回结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WithdrawOutboxResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}/recovery-state':
+    get:
+      operationId: getRecoveryState
+      summary: 自动恢复预算查询
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+      responses:
+        '200':
+          description: 恢复状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryStateResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}/recovery:trigger':
+    post:
+      operationId: triggerRecovery
+      summary: 手动触发一次自动恢复
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoveryTriggerRequest'
+      responses:
+        '200':
+          description: 触发结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryTriggerResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}/recovery:reset':
+    post:
+      operationId: resetRecovery
+      summary: 重置自动恢复预算与熔断
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+      responses:
+        '200':
+          description: 重置结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryStateResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/admin/overview':
+    get:
+      operationId: adminOverview
+      summary: 管理仪表盘聚合数据（按角色裁剪敏感字段）
+      responses:
+        '200':
+          description: overview
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminOverviewResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/admin/process':
+    get:
+      operationId: adminGetProcess
+      summary: 子进程状态与三探针
+      responses:
+        '200':
+          description: process
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProcessResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/admin/process:start':
+    post:
+      operationId: adminStartProcess
+      summary: 手动启动 CLI 进程（系统 admin，幂等）
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: 当前进程状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProcessResponse'
+        '202':
+          description: 异步启动中
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProcessActionAcceptedResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/admin/process:stop':
+    post:
+      operationId: adminStopProcess
+      summary: 手动优雅停止 CLI 进程（系统 admin）
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProcessStopRequest'
+      responses:
+        '200':
+          description: 停止结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProcessResponse'
+        '202':
+          description: 异步停止中
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProcessActionAcceptedResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/admin/process:restart':
+    post:
+      operationId: adminRestartProcess
+      summary: 优雅重启 CLI 进程（系统 admin，存在运行中 turn 时需 allow_interrupt_running）
+      description: 若上游存在正在运行的 turn 且未传 allow_interrupt_running=true，返回 HTTP 409，details.reason=PROCESS_BUSY，details.busy_sessions 列出运行中会话。重启期间新发送请求在 outbox 等待，恢复后自动续发。
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProcessRestartRequest'
+      responses:
+        '200':
+          description: 重启已完成
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProcessResponse'
+        '202':
+          description: 重启任务已受理
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProcessActionAcceptedResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/admin/process/logs':
+    get:
+      operationId: adminProcessLogs
+      summary: 最近 N 行日志（已脱敏）
+      parameters:
+        - name: tail
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 2000
+            default: 200
+      responses:
+        '200':
+          description: 日志行
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminProcessLogsResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/admin/connections':
+    get:
+      operationId: adminListConnections
+      summary: 连接台账列表（系统 admin）
+      responses:
+        '200':
+          description: 连接列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminConnectionsResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/admin/connections/{conn_id}:disconnect':
+    post:
+      operationId: adminDisconnectConnection
+      summary: 主动断开某连接（系统 admin）
+      parameters:
+        - name: conn_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DisconnectConnectionRequest'
+      responses:
+        '200':
+          description: 断开结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DisconnectConnectionResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/admin/events':
+    get:
+      operationId: adminListEvents
+      summary: 治理事件时间线（分页 limit / before_id）
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+        - name: before_id
+          in: query
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 事件时间线
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminEventsResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/admin/diagnostics:export':
+    post:
+      operationId: adminExportDiagnostics
+      summary: 生成脱敏诊断 zip（限流 5 分钟 2 次，10 分钟自动过期）
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: 诊断包信息
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiagnosticsExportResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/admin/diagnostics/{id}/download':
+    get:
+      operationId: adminDownloadDiagnostics
+      summary: 下载诊断 zip 文件流
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: zip 字节流
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/admin/sessions/{session_id}:resubscribe':
+    post:
+      operationId: adminResubscribeSession
+      summary: 强制上游重订阅该会话并向所有订阅者重发快照
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: 重订阅结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResubscribeResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/admin/queues':
+    get:
+      operationId: adminListQueues
+      summary: 查询 River 各队列积压与失败任务
+      responses:
+        '200':
+          description: 队列概览
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminQueuesResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/admin/queues/{river_job_id}:retry':
+    post:
+      operationId: adminRetryQueueJob
+      summary: 手动重试失败的 River 任务
+      parameters:
+        - name: river_job_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: 重试结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminQueueRetryResponse'
+        default:
+          $ref: '#/components/responses/Error'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 'Authorization: Bearer <access_token>；WebSocket 升级同样支持 Authorization Header 或 Sec-WebSocket-Protocol 子协议。'
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema:
+        type: string
+      description: '客户端生成的 ULID；同一次用户意图的网络重试必须复用同一值。并发 in_flight 等待超过 8s 返回 HTTP 202 {state:''in_progress'', idem_key} + Retry-After: 2；同 key 不同 body 返回 409 code 42002。'
+    WorkspaceId:
+      name: workspace_id
+      in: path
+      required: true
+      schema:
+        type: string
+    UserId:
+      name: user_id
+      in: path
+      required: true
+      schema:
+        type: string
+    ReqId:
+      name: req_id
+      in: path
+      required: true
+      schema:
+        type: string
+    SessionId:
+      name: session_id
+      in: path
+      required: true
+      schema:
+        type: string
+    Sid:
+      name: sid
+      in: path
+      required: true
+      schema:
+        type: string
+    Aid:
+      name: aid
+      in: path
+      required: true
+      schema:
+        type: string
+    PromptId:
+      name: prompt_id
+      in: path
+      required: true
+      schema:
+        type: string
+    ClientFileId:
+      name: client_file_id
+      in: path
+      required: true
+      schema:
+        type: string
+    JobId:
+      name: job_id
+      in: path
+      required: true
+      schema:
+        type: string
+  responses:
+    Error:
+      description: 统一错误包络（HTTP 状态码与 code 同时返回；Gateway 自产错误见 42001..42013）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+  schemas:
+    Envelope:
+      type: object
+      required: [code, msg, request_id]
+      properties:
+        code:
+          type: integer
+          format: int32
+          description: '0 成功；上游业务错误透传上游数字码；Gateway 自产错误使用 42001..42013（见 GatewayErrorCode）。字符串语义标签放 details.reason。'
+        msg:
+          type: string
+        data:
+          description: 业务数据；错误时为 null 或省略。
+        request_id:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+          description: 扩展调试上下文（如 reason、holder_name、decided_by 等）。
+    ErrorEnvelope:
+      type: object
+      required: [code, msg, request_id]
+      description: |
+        统一错误包络。Gateway 自产错误码段 42001..42013（顶层 code 恒为整数，字符串标签放 details.reason）：
+        - 42001 / HTTP 409 / LOCKED|MUTATION_LOCKED：L1 结构变更租约锁被占用（details 含 holder_name/action/expires_at_ms）
+        - 42002 / HTTP 409 / IDEMPOTENCY_KEY_REUSED：同 Idempotency-Key 携带不同 body
+        - 42003 / HTTP 409 / FIELD_CONFLICT：profile 字段级版本冲突（details 附最新 agent 状态）
+        - 42004 / HTTP 409 / QUEUE_VERSION_CONFLICT：队列排序无法自动 rebase（响应含最新队列快照）
+        - 42005 / HTTP 409 / METADATA_CONFLICT：标题等元数据版本冲突
+        - 42006 / HTTP 409 / INTERACTION_ALREADY_DECIDED：审批被他人抢先处理（details 含 decided_by/outcome）
+        - 42007 / HTTP 403 / PATH_FORBIDDEN_BY_POLICY：预览路径越权或命中敏感文件黑名单
+        - 42008 / HTTP 413 / UPLOAD_TOO_LARGE：超过单文件上传大小上限
+        - 42009 / HTTP 409 / ATTACHMENT_MISSING：发送前预检发现引用附件原件丢失
+        - 42010 / HTTP 403 / TENANT_FORBIDDEN：三级租户 ACL 权限不足
+        - 42011 / HTTP 409 / AUTO_RECOVERY_FUSED：自动恢复已达预算上限
+        - 42012 / HTTP 403 / PROXY_ROUTE_FORBIDDEN：命中未开放的代理路由（默认拒绝）
+        - 42013 / HTTP 426 / APP_UPGRADE_REQUIRED：App sync_protocol_version 低于 Gateway 支持范围
+        常见上游透传码：40001 VALIDATION_FAILED、40401 SESSION_NOT_FOUND、40402 PROMPT_NOT_FOUND、40404 INTERACTION_NOT_FOUND、40407 FILE_NOT_FOUND、40421 TURN_NOT_FOUND、40901 SESSION_BUSY、40902 INTERACTION_ENDED、40910 COMPACTION_UNABLE、40911 SESSION_UNDO_UNAVAILABLE、40922 PAGE_TOKEN_MISMATCH、40927 PROMPT_ID_CONFLICT、40931 SESSION_OCCUPIED、40932 SESSION_STALE、40940 TURN_NOT_CONTINUABLE、40941 WORKSPACE_PRIMARY_IMMUTABLE、40942 UI_PREFERENCE_TYPE_MISMATCH、40943 WORKTREE_STATE_INVALID、40946 PROJECT_UNTRUSTED、41001 APPROVAL_EXPIRED、41002 QUESTION_EXPIRED、41003 FILE_EXPIRED、42901 AUTH_RATE_LIMIT。
+      properties:
+        code:
+          type: integer
+          format: int32
+        msg:
+          type: string
+        data:
+          description: 错误时恒为 null 或省略。
+        request_id:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+    GatewayErrorCode:
+      type: integer
+      description: Gateway 自产错误码段 42001..42013，与 ErrorEnvelope 描述一一对应；客户端只认 code 与 HTTP 状态码，绝不解析 msg 文本。
+      enum: [42001, 42002, 42003, 42004, 42005, 42006, 42007, 42008, 42009, 42010, 42011, 42012, 42013]
+    SimpleOkResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                ok:
+                  type: boolean
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+    ReadyResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ready, not_ready]
+        reasons:
+          type: array
+          items:
+            type: string
+    User:
+      type: object
+      required: [user_id, username, system_role]
+      properties:
+        user_id:
+          type: string
+        username:
+          type: string
+        display_name:
+          type: string
+        system_role:
+          type: string
+          enum: [admin, member]
+        avatar_color:
+          type: string
+        created_at_ms:
+          type: integer
+          format: int64
+        updated_at_ms:
+          type: integer
+          format: int64
+    AuthSession:
+      type: object
+      required: [user, access_token, refresh_token, access_token_expires_at_ms, refresh_token_expires_at_ms]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        access_token:
+          type: string
+        refresh_token:
+          type: string
+        token_type:
+          type: string
+          example: Bearer
+        access_token_expires_at_ms:
+          type: integer
+          format: int64
+        refresh_token_expires_at_ms:
+          type: integer
+          format: int64
+        device_id:
+          type: string
+    BootstrapRequest:
+      type: object
+      required: [token, username, password]
+      properties:
+        token:
+          type: string
+          description: 从 <data_dir>/bootstrap_token 读取的一次性 bootstrap token
+        username:
+          type: string
+        password:
+          type: string
+        device_name:
+          type: string
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+        device_name:
+          type: string
+    RefreshRequest:
+      type: object
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+        device_name:
+          type: string
+    LogoutRequest:
+      type: object
+      properties:
+        refresh_token:
+          type: string
+        all_devices:
+          type: boolean
+          default: false
+    RegisterRequest:
+      type: object
+      required: [invite_code, username, password]
+      properties:
+        invite_code:
+          type: string
+        username:
+          type: string
+        password:
+          type: string
+        device_name:
+          type: string
+    ChangePasswordRequest:
+      type: object
+      required: [old_password, new_password]
+      properties:
+        old_password:
+          type: string
+        new_password:
+          type: string
+    PairingInfo:
+      type: object
+      required: [pairing_code, expires_at_ms]
+      properties:
+        pairing_code:
+          type: string
+        expires_at_ms:
+          type: integer
+          format: int64
+        gateway_url:
+          type: string
+        gateway_instance_id:
+          type: string
+        qr_content:
+          type: string
+          description: kimi-gateway://pair?... 二维码内容
+    PairRequest:
+      type: object
+      required: [pairing_code, device_name]
+      properties:
+        pairing_code:
+          type: string
+        username:
+          type: string
+        password:
+          type: string
+        device_name:
+          type: string
+        mode:
+          type: string
+          enum: [login, register]
+    ProjectGrant:
+      type: object
+      required: [workspace_id, role]
+      properties:
+        workspace_id:
+          type: string
+        role:
+          type: string
+          enum: [owner, editor, viewer]
+    InviteCreateRequest:
+      type: object
+      properties:
+        system_role:
+          type: string
+          enum: [admin, member]
+          default: member
+        project_grants:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectGrant'
+        max_uses:
+          type: integer
+          minimum: 1
+          default: 1
+        expires_in_sec:
+          type: integer
+          default: 259200
+          description: 默认 72 小时
+    Invite:
+      type: object
+      required: [invite_id]
+      properties:
+        invite_id:
+          type: string
+        code:
+          type: string
+          description: 明文邀请码/链接仅创建响应返回一次；数据库只存 SHA-256 哈希
+        invite_link:
+          type: string
+        system_role:
+          type: string
+          enum: [admin, member]
+        project_grants:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectGrant'
+        max_uses:
+          type: integer
+        used_count:
+          type: integer
+        expires_at_ms:
+          type: integer
+          format: int64
+        created_at_ms:
+          type: integer
+          format: int64
+        created_by:
+          type: string
+        revoked:
+          type: boolean
+    InviteList:
+      type: object
+      required: [invites]
+      properties:
+        invites:
+          type: array
+          items:
+            $ref: '#/components/schemas/Invite'
+    InviteDeleteData:
+      type: object
+      properties:
+        invite_id:
+          type: string
+        deleted:
+          type: boolean
+    GatewayInfo:
+      type: object
+      required: [gateway_version, gateway_instance_id, sync_protocol_version, min_supported_sync_protocol]
+      properties:
+        gateway_version:
+          type: string
+        gateway_instance_id:
+          type: string
+        sync_protocol_version:
+          type: integer
+          example: 1
+        min_supported_sync_protocol:
+          type: integer
+          example: 1
+        min_app_version:
+          type: string
+        composer_schema_version:
+          type: integer
+          example: 1
+        features:
+          type: array
+          items:
+            type: string
+    Meta:
+      type: object
+      additionalProperties: true
+      description: 上游 /meta 全部原生字段原样透传（含 server_version、capabilities 布尔位对象等），仅额外追加 gateway_version 与 gateway_instance_id。
+      properties:
+        server_version:
+          type: string
+        server_id:
+          type: string
+        capabilities:
+          type: object
+          additionalProperties: true
+        gateway_version:
+          type: string
+        gateway_instance_id:
+          type: string
+    ListChange:
+      type: object
+      required: [entity, op, rev]
+      properties:
+        entity:
+          type: string
+          description: 实体类别，如 project / session / member / acl
+          enum: [project, session, member, acl, draft]
+        op:
+          type: string
+          enum: [upsert, delete]
+        rev:
+          type: integer
+          format: int64
+        id:
+          type: string
+        workspace_id:
+          type: string
+        data:
+          type: object
+          additionalProperties: true
+          description: upsert 时的最新实体投影；delete 时可缺省
+        tombstone:
+          type: boolean
+    SyncList:
+      type: object
+      required: [changes, next_rev, reset_required]
+      properties:
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ListChange'
+        next_rev:
+          type: integer
+          format: int64
+        reset_required:
+          type: boolean
+          description: since_rev 过旧超出 journal 窗口时为 true，客户端清空本地投影后全量分页拉取
+    ProjectActivity:
+      type: object
+      description: 项目聚合活动计数（来自 list_projection）
+      properties:
+        approvals:
+          type: integer
+        questions:
+          type: integer
+        running:
+          type: integer
+        compacting:
+          type: integer
+        background:
+          type: integer
+        unread:
+          type: integer
+        failed:
+          type: integer
+    Project:
+      type: object
+      required: [workspace_id, name]
+      properties:
+        workspace_id:
+          type: string
+        project_id:
+          type: string
+        name:
+          type: string
+        root:
+          type: string
+        additional_dirs:
+          type: array
+          items:
+            type: string
+        archived:
+          type: boolean
+        discoverable:
+          type: boolean
+        unclaimed:
+          type: boolean
+        my_role:
+          type: string
+          enum: [admin, owner, editor, viewer, none]
+        session_count:
+          type: integer
+        aggregate_activity:
+          $ref: '#/components/schemas/ProjectActivity'
+        icon_badge:
+          type: string
+          description: 项目行状态角标主状态（approval|question|running|compacting|background|failed|unread|none）
+        created_at_ms:
+          type: integer
+          format: int64
+        updated_at_ms:
+          type: integer
+          format: int64
+    ProjectList:
+      type: object
+      required: [projects]
+      properties:
+        projects:
+          type: array
+          items:
+            $ref: '#/components/schemas/Project'
+    ProjectMember:
+      type: object
+      required: [workspace_id, user_id, role]
+      properties:
+        workspace_id:
+          type: string
+        user_id:
+          type: string
+        username:
+          type: string
+        display_name:
+          type: string
+        role:
+          type: string
+          enum: [owner, editor, viewer]
+        added_at_ms:
+          type: integer
+          format: int64
+    ProjectMembers:
+      type: object
+      required: [workspace_id, members]
+      properties:
+        workspace_id:
+          type: string
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectMember'
+    PutProjectMemberRequest:
+      type: object
+      required: [role]
+      properties:
+        role:
+          type: string
+          enum: [owner, editor, viewer]
+    JoinRequestCreate:
+      type: object
+      properties:
+        message:
+          type: string
+    JoinRequest:
+      type: object
+      required: [req_id, workspace_id, status]
+      properties:
+        req_id:
+          type: string
+        workspace_id:
+          type: string
+        requester_user_id:
+          type: string
+        username:
+          type: string
+        message:
+          type: string
+        status:
+          type: string
+          enum: [pending, approved, rejected]
+        created_at_ms:
+          type: integer
+          format: int64
+        decided_by:
+          type: string
+        decided_at_ms:
+          type: integer
+          format: int64
+    JoinRequests:
+      type: object
+      required: [workspace_id, requests]
+      properties:
+        workspace_id:
+          type: string
+        requests:
+          type: array
+          items:
+            $ref: '#/components/schemas/JoinRequest'
+    ProjectArchiveData:
+      type: object
+      required: [workspace_id, archived]
+      properties:
+        workspace_id:
+          type: string
+        archived:
+          type: boolean
+    SessionAccess:
+      type: object
+      properties:
+        writable:
+          type: boolean
+        holder:
+          type: object
+          properties:
+            client_display_name:
+              type: string
+            pid:
+              type: integer
+            carried_at_ms:
+              type: integer
+              format: int64
+    AgentConfig:
+      type: object
+      description: 会话 agent_config（model/thinking/permission_mode/plan_mode/swarm_mode/tower_mode/goal_*）
+      properties:
+        model:
+          type: string
+        thinking:
+          type: string
+        permission_mode:
+          type: string
+          enum: [manual, yolo, auto]
+        plan_mode:
+          type: boolean
+        swarm_mode:
+          type: boolean
+        tower_mode:
+          type: boolean
+        tower_base:
+          type: string
+        plugin_dev_mode:
+          type: boolean
+        goal_objective:
+          type: string
+        goal_control:
+          type: string
+          enum: [pause, resume, cancel, edit]
+    Session:
+      type: object
+      additionalProperties: true
+      description: 会话详情；包含上游 session 字段与 Gateway 聚合投影字段（title/workspace_id/activity/busy/未读/ACL/软归档等）。未知字段客户端忽略。
+      required: [id]
+      properties:
+        id:
+          type: string
+        workspace_id:
+          type: string
+        title:
+          type: string
+        archived:
+          type: boolean
+        archived_by_gateway:
+          type: boolean
+        hidden:
+          type: boolean
+        metadata:
+          type: object
+          additionalProperties: true
+        agent_config:
+          $ref: '#/components/schemas/AgentConfig'
+        session_access:
+          $ref: '#/components/schemas/SessionAccess'
+        activity:
+          type: string
+          enum: [idle, turn, background]
+        busy:
+          type: boolean
+        compacting:
+          type: boolean
+        pending_interaction:
+          type: string
+          enum: [none, approval, question]
+        pending_approval_count:
+          type: integer
+        pending_question_count:
+          type: integer
+        last_turn_outcome:
+          type: string
+          enum: [completed, failed, interrupted]
+        unread:
+          type: boolean
+        unread_count:
+          type: integer
+        running_subagent_count:
+          type: integer
+        side_chat_count:
+          type: integer
+        my_role:
+          type: string
+          enum: [admin, owner, editor, viewer]
+        visibility:
+          type: string
+          enum: [inherited, members]
+        draft_ulid:
+          type: string
+        parent_session_id:
+          type: string
+        forked_from_turn_id:
+          type: string
+        environment:
+          type: string
+          enum: [ready, settingUp]
+        created_at:
+          type: string
+        updated_at:
+          type: string
+        last_read_at_ms:
+          type: integer
+          format: int64
+    SessionList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Session'
+        page_token:
+          type: string
+        has_more:
+          type: boolean
+        next_before_id:
+          type: string
+    CreateSessionRequest:
+      type: object
+      description: 必须携带 draft_ulid 或 Idempotency-Key Header 之一去重（Gateway 在 draft_session_bindings 事务占位）。
+      properties:
+        draft_ulid:
+          type: string
+          description: 新建会话草稿 ULID（Gateway 幂等映射键）
+        workspace_id:
+          type: string
+        workspace_root:
+          type: string
+        title:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+        agent_config:
+          $ref: '#/components/schemas/AgentConfig'
+        worktree:
+          type: object
+          additionalProperties: true
+        hidden:
+          type: boolean
+    CreateSessionData:
+      type: object
+      required: [state, draft_ulid]
+      properties:
+        state:
+          type: string
+          enum: [created, creating, dispatching]
+        draft_ulid:
+          type: string
+        session_id:
+          type: string
+        session:
+          $ref: '#/components/schemas/Session'
+        job_id:
+          type: string
+    CreateSessionAcceptedData:
+      type: object
+      required: [state, draft_ulid, job_id]
+      properties:
+        state:
+          type: string
+          enum: [dispatching, creating]
+        draft_ulid:
+          type: string
+        session_id:
+          type: string
+        job_id:
+          type: string
+    ProfileUpdateRequest:
+      type: object
+      properties:
+        title:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+        agent_config:
+          $ref: '#/components/schemas/AgentConfig'
+        expected_field_rev:
+          type: object
+          additionalProperties:
+            type: integer
+          description: '字段级期望版本，如 {"model": 7}；不匹配且当前值不同返回 409 code 42003'
+        expected_metadata_rev:
+          type: integer
+          description: 标题/metadata 乐观锁版本；不匹配返回 409 code 42005
+    AgentState:
+      type: object
+      properties:
+        agent_id:
+          type: string
+        status:
+          type: string
+          enum: [idle, running, ended]
+        compacting:
+          type: boolean
+        compacting_started_at:
+          type: string
+        pending_compaction:
+          type: object
+          properties:
+            prompt_id:
+              type: string
+            instruction:
+              type: string
+        model:
+          type: string
+        thinking:
+          type: string
+        permission_mode:
+          type: string
+          enum: [manual, yolo, auto]
+        plan_mode:
+          type: boolean
+        swarm_mode:
+          type: boolean
+        tower_mode:
+          type: boolean
+        profile_revision:
+          type: integer
+        field_revs:
+          type: object
+          additionalProperties:
+            type: integer
+    ProfileUpdateData:
+      type: object
+      required: [session, agent]
+      properties:
+        session:
+          $ref: '#/components/schemas/Session'
+        agent:
+          $ref: '#/components/schemas/AgentState'
+    SessionAclMember:
+      type: object
+      required: [user_id, role]
+      properties:
+        user_id:
+          type: string
+        username:
+          type: string
+        display_name:
+          type: string
+        role:
+          type: string
+          enum: [viewer, editor]
+    SessionAcl:
+      type: object
+      required: [session_id, visibility]
+      properties:
+        session_id:
+          type: string
+        visibility:
+          type: string
+          enum: [inherited, members]
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionAclMember'
+        updated_at_ms:
+          type: integer
+          format: int64
+    SessionAclUpdateRequest:
+      type: object
+      required: [visibility]
+      properties:
+        visibility:
+          type: string
+          enum: [inherited, members]
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionAclMember'
+    MarkReadRequest:
+      type: object
+      properties:
+        last_read_seq:
+          type: integer
+          format: int64
+        read_at_ms:
+          type: integer
+          format: int64
+    MarkReadData:
+      type: object
+      required: [session_id, unread]
+      properties:
+        session_id:
+          type: string
+        unread:
+          type: boolean
+        last_read_at_ms:
+          type: integer
+          format: int64
+    SessionActionData:
+      type: object
+      required: [session_id, action]
+      properties:
+        session_id:
+          type: string
+        action:
+          type: string
+          enum: [archive, restore, delete, markRead, stop, takeover, fork, compact, undo, btw]
+        archived:
+          type: boolean
+        deleted:
+          type: boolean
+        job_id:
+          type: string
+    CompactRequest:
+      type: object
+      properties:
+        prompt_id:
+          type: string
+          description: Gateway 显式生成的持久 prompt_id（传入上游 submitManual）；未传由 Gateway 生成并在幂等缓存中固定
+        instruction:
+          type: string
+    CompactData:
+      type: object
+      required: [accepted_as, prompt_id]
+      properties:
+        accepted_as:
+          type: string
+          enum: [compact, queue]
+        prompt_id:
+          type: string
+        job_id:
+          type: string
+    UndoRequest:
+      type: object
+      required: [turn_id]
+      properties:
+        turn_id:
+          type: string
+          description: 删除该 turn_id 及其之后所有轮次（后缀切片）
+        expected_turn_ids:
+          type: array
+          items:
+            type: string
+    UndoData:
+      type: object
+      properties:
+        removed_turn_ids:
+          type: array
+          items:
+            type: string
+        trimmed:
+          type: boolean
+    TakeoverRequest:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum: [graceful, kill_background, cancel]
+          default: graceful
+        request_id:
+          type: string
+          description: 命令幂等键（原样传给上游）
+    TakeoverData:
+      type: object
+      required: [session_id, status]
+      properties:
+        session_id:
+          type: string
+        status:
+          type: string
+          enum: [accepted, already_writable, declined, timeout, cancelled]
+        request_id:
+          type: string
+    BtwRequest:
+      type: object
+      properties:
+        client_request_id:
+          type: string
+          description: 侧聊创建幂等键（side_chats 唯一约束）
+        title:
+          type: string
+    BtwData:
+      type: object
+      required: [agent_id]
+      properties:
+        agent_id:
+          type: string
+        session_id:
+          type: string
+    ContentSource:
+      type: object
+      description: 图片/视频/文件引用源（按 kind 判别）
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [url, base64, file, session_media, path]
+        url:
+          type: string
+        media_type:
+          type: string
+        data:
+          type: string
+        file_id:
+          type: string
+        path:
+          type: string
+    ContentBlock:
+      type: object
+      description: |
+        上游 messageContentSchema 兼容块，按 `type` 判别：
+        text `{type:'text', text}`；image `{type:'image', source}`；video `{type:'video', source}`；
+        file `{type:'file', file_id?, path?, name?, media_type?, size?}`（file_id 与 path 恰有其一）；
+        tool_use / tool_result / thinking 在 prompt 提交中通常不出现，保留兼容。
+        禁止在 prompt JSON 内嵌 base64 大字符串；图片文件一律先上传取 file_id。
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [text, image, video, file, tool_use, tool_result, thinking]
+        text:
+          type: string
+        source:
+          $ref: '#/components/schemas/ContentSource'
+        file_id:
+          type: string
+        path:
+          type: string
+        name:
+          type: string
+        media_type:
+          type: string
+        size:
+          type: integer
+          format: int64
+          minimum: 0
+        tool_call_id:
+          type: string
+        tool_name:
+          type: string
+        input: {}
+        output: {}
+        is_error:
+          type: boolean
+        thinking:
+          type: string
+        signature:
+          type: string
+    PromptSkillActivation:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        path:
+          type: string
+        args:
+          type: string
+    PromptCommitRequest:
+      type: object
+      required: [prompt_id]
+      properties:
+        prompt_id:
+          type: string
+          description: 客户端生成的业务 ULID，永不变，与 Gateway outbox_prompts.prompt_id 主键一致
+        payload_source:
+          type: string
+          enum: [consume_room, fixed_payload]
+          default: consume_room
+          description: 'consume_room：在线先合并 client_yjs_update 再从草稿消费；fixed_payload：离线/重投使用固定 content/skills 快照，不二次消费草稿'
+        agent_id:
+          type: string
+          default: main
+          description: 目标 agent，缺省 main；侧聊传 btwAgentId
+        client_yjs_update:
+          type: string
+          format: byte
+          description: base64 编码的 Yjs update（首版直接传 Y.encodeStateAsUpdate(localDoc) 全量 update，上限 2MiB）
+        content:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContentBlock'
+          description: fixed_payload 必填；consume_room 时忽略（以合并后的草稿为准）
+        skills:
+          type: array
+          items:
+            $ref: '#/components/schemas/PromptSkillActivation'
+          description: fixed_payload 使用的技能激活快照
+        delivery:
+          type: string
+          enum: [queue, steer]
+        metadata:
+          type: object
+          additionalProperties: true
+    PromptAcceptedAs:
+      type: string
+      enum: [turn, steer, queue, compact]
+    PromptCommitSuccessData:
+      type: object
+      required: [state, prompt_id]
+      properties:
+        state:
+          type: string
+          enum: [submitted]
+        prompt_id:
+          type: string
+        accepted_as:
+          $ref: '#/components/schemas/PromptAcceptedAs'
+        delivery_state:
+          type: string
+          enum: [submitted]
+        body_rev:
+          type: integer
+          minimum: 1
+        job_id:
+          type: string
+        user_message_id:
+          type: string
+        updated_doc_state:
+          type: string
+          format: byte
+          description: 消费完成后的 Y.encodeStateAsUpdate（base64），发起端应 applyUpdate 增量合并
+    PromptCommitAcceptedData:
+      type: object
+      required: [state, prompt_id, job_id]
+      properties:
+        state:
+          type: string
+          enum: [dispatching]
+        prompt_id:
+          type: string
+        job_id:
+          type: string
+        delivery_state:
+          type: string
+          enum: [pending, dispatching]
+        body_rev:
+          type: integer
+          minimum: 1
+        updated_doc_state:
+          type: string
+          format: byte
+    StopSessionRequest:
+      type: object
+      required: [scope]
+      properties:
+        scope:
+          type: string
+          enum: [all_pending, active]
+          description: 'active：仅停止当前轮（调上游 :cancel，队列继续）；all_pending：先撤队列再 cancel 当前轮'
+        include_background:
+          type: boolean
+          default: false
+          description: 传给上游 :cancel {include_background}
+        include_gateway_outbox:
+          type: boolean
+          default: false
+          description: true 时同时撤回 Gateway 未投递 outbox；默认 false 绝不静默丢弃，仅返回 gateway_outbox_pending_count 供客户端提示
+    StopSessionData:
+      type: object
+      required: [session_id, scope]
+      properties:
+        session_id:
+          type: string
+        scope:
+          type: string
+          enum: [all_pending, active]
+        cancelled:
+          type: boolean
+        withdrawn_count:
+          type: integer
+        withdrawn_prompt_ids:
+          type: array
+          items:
+            type: string
+        gateway_outbox_pending_count:
+          type: integer
+        gateway_outbox_withdrawn_count:
+          type: integer
+        gateway_outbox_withdrawn_prompt_ids:
+          type: array
+          items:
+            type: string
+    ForkSessionRequest:
+      type: object
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum: [clone, fork_after, fork_to_edit]
+          description: 'clone：全量克隆；fork_after / fork_to_edit：必须传 turn_id，以其 turn_number 作为上游 turn_index'
+        turn_id:
+          type: string
+          description: mode 为 fork_after / fork_to_edit 时必填；clone 时忽略
+        title:
+          type: string
+    ForkSessionData:
+      type: object
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [completed, preparing_fork, dispatching]
+        mode:
+          type: string
+          enum: [clone, fork_after, fork_to_edit]
+        new_session_id:
+          type: string
+        session:
+          $ref: '#/components/schemas/Session'
+        forked_from_turn_id:
+          type: string
+        new_turn_id:
+          type: string
+        trimmed:
+          type: boolean
+          description: fork_to_edit 中 undo 捕获 40911 时优雅降级为 false
+        job_id:
+          type: string
+    ForkSessionAcceptedData:
+      type: object
+      required: [state, job_id]
+      properties:
+        state:
+          type: string
+          enum: [dispatching, preparing_fork]
+        mode:
+          type: string
+          enum: [clone, fork_after, fork_to_edit]
+        job_id:
+          type: string
+        new_session_id:
+          type: string
+        draft_ulid:
+          type: string
+    QueuedInput:
+      type: object
+      required: [prompt_id]
+      properties:
+        prompt_id:
+          type: string
+        user_message_id:
+          type: string
+        content:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContentBlock'
+        skills:
+          type: array
+          items:
+            $ref: '#/components/schemas/PromptSkillActivation'
+        steer:
+          type: string
+          enum: [checking, refused]
+        created_at:
+          type: string
+        created_at_ms:
+          type: integer
+          format: int64
+        client_metadata:
+          type: object
+          additionalProperties: true
+        origin_user_id:
+          type: string
+        stale:
+          type: boolean
+          description: 超过 stale_queue_warn_ms 的久候预警标记
+    AgentQueueSnapshot:
+      type: object
+      required: [agent_id, inputs, queue_rev]
+      properties:
+        session_id:
+          type: string
+        agent_id:
+          type: string
+        inputs:
+          type: array
+          items:
+            $ref: '#/components/schemas/QueuedInput'
+        canceled_prompt_ids:
+          type: array
+          items:
+            type: string
+        queue_rev:
+          type: integer
+          format: int64
+        reordered_by:
+          type: object
+          properties:
+            user_id:
+              type: string
+            display_name:
+              type: string
+    QueueOrderRequest:
+      type: object
+      required: [mode, base_queue_rev]
+      description: |
+        判别联合（mode）：
+        - `relative`：`{mode:'relative', prompt_id, before_prompt_id?, base_queue_rev}`；before_prompt_id 省略或空字符串表示移到队尾。
+        - `reorder`：`{mode:'reorder', ordered_prompt_ids, base_queue_rev}`；对并发新增项保留在队尾。
+      properties:
+        mode:
+          type: string
+          enum: [relative, reorder]
+        prompt_id:
+          type: string
+          description: relative 模式必填
+        before_prompt_id:
+          type: string
+          description: relative 模式可选；省略/空串表示队尾
+        ordered_prompt_ids:
+          type: array
+          items:
+            type: string
+          description: reorder 模式必填
+        base_queue_rev:
+          type: integer
+          format: int64
+    QueueMoveRequest:
+      type: object
+      properties:
+        before_prompt_id:
+          type: string
+          description: 必须为真实存在的非空 prompt_id；移到队尾时省略该字段或传空对象 {}
+    QueueMoveOp:
+      type: object
+      properties:
+        prompt_id:
+          type: string
+        before_prompt_id:
+          type: string
+    QueueOrderData:
+      type: object
+      required: [applied, queue]
+      properties:
+        applied:
+          type: boolean
+        reason:
+          type: string
+          description: 如 prompt_started_or_gone
+        moved_count:
+          type: integer
+        skipped_prompt_ids:
+          type: array
+          items:
+            type: string
+        merged_with_concurrent:
+          type: boolean
+        moves:
+          type: array
+          items:
+            $ref: '#/components/schemas/QueueMoveOp'
+        queue:
+          $ref: '#/components/schemas/AgentQueueSnapshot'
+    QueueAbortData:
+      type: object
+      required: [prompt_id, aborted]
+      properties:
+        prompt_id:
+          type: string
+        aborted:
+          type: boolean
+        queue:
+          $ref: '#/components/schemas/AgentQueueSnapshot'
+    InteractionRespondRequest:
+      type: object
+      required: [kind]
+      description: |
+        approval: `{kind:'approval', decision:'approved'|'rejected'|'cancelled', scope?:'session', feedback?, selected_label?}`
+        question: `{kind:'question', answers?, dismissed?:true, method?}`（answers 与 dismissed 恰有其一）
+      properties:
+        kind:
+          type: string
+          enum: [approval, question]
+        decision:
+          type: string
+          enum: [approved, rejected, cancelled]
+        scope:
+          type: string
+          enum: [session]
+        feedback:
+          type: string
+        selected_label:
+          type: string
+        answers:
+          type: object
+          additionalProperties:
+            description: 问题答案（字符串或布尔 true）
+        dismissed:
+          type: boolean
+        method:
+          type: string
+    InteractionRespondData:
+      type: object
+      required: [interaction_id, outcome]
+      properties:
+        interaction_id:
+          type: string
+        session_id:
+          type: string
+        outcome:
+          type: string
+          enum: [approved, rejected, cancelled, answered, dismissed]
+        ended_at:
+          type: string
+        decided_by:
+          type: string
+        decided_at_ms:
+          type: integer
+          format: int64
+    DraftSummary:
+      type: object
+      required: [draft_key, scope_key, scope_type]
+      properties:
+        draft_key:
+          type: string
+          description: 三元组主键 (host_id, owner_user_key, scope_key) 的规范化表示
+        scope_key:
+          type: string
+          description: 's:{session_id}:a:{agent_id} 或 n:{workspace_id}:{draft_ulid}'
+        scope_type:
+          type: string
+          enum: [session, new_session]
+        session_id:
+          type: string
+        agent_id:
+          type: string
+        workspace_id:
+          type: string
+        draft_ulid:
+          type: string
+        shared:
+          type: boolean
+        title:
+          type: string
+        preview_text:
+          type: string
+        attachment_count:
+          type: integer
+        schema_version:
+          type: integer
+        owner_user_id:
+          type: string
+        updated_at_ms:
+          type: integer
+          format: int64
+    DraftList:
+      type: object
+      required: [drafts]
+      properties:
+        drafts:
+          type: array
+          items:
+            $ref: '#/components/schemas/DraftSummary'
+    AttachmentUploadData:
+      type: object
+      required: [client_file_id, upload_state]
+      properties:
+        client_file_id:
+          type: string
+        size:
+          type: integer
+          format: int64
+        bytes_received:
+          type: integer
+          format: int64
+        sha256:
+          type: string
+        upload_state:
+          type: string
+          enum: [uploading, stored, transferring, ready, failed, expired]
+        file_id:
+          type: string
+          description: 转存上游 /files 后的 file_id
+        name:
+          type: string
+        media_type:
+          type: string
+        expires_at_ms:
+          type: integer
+          format: int64
+        error:
+          $ref: '#/components/schemas/JobError'
+        job_id:
+          type: string
+    PreviewKind:
+      type: string
+      description: 首版：markdown | image | source；预留未来：office_doc | office_sheet | office_slide | cad_drawing | pdf。旧客户端遇到未知 kind 走 unsupported 下载占位卡。
+      enum: [markdown, image, source, office_doc, office_sheet, office_slide, cad_drawing, pdf]
+    PreviewSource:
+      type: object
+      required: [kind]
+      description: 预览来源判别联合（§7.6(G)）
+      properties:
+        kind:
+          type: string
+          enum: [session_path, workspace_abs_path, file_id, file_history, external_url]
+        session_id:
+          type: string
+        workspace_id:
+          type: string
+        path:
+          type: string
+        file_id:
+          type: string
+        name:
+          type: string
+        mime:
+          type: string
+        turn_number:
+          type: integer
+        phase:
+          type: string
+          enum: [start, end]
+        url:
+          type: string
+    PreviewTarget:
+      type: object
+      required: [kind, source]
+      description: 统一预览目标。`kind` 为期望的渲染类别（首版 markdown/image/source + 预留 office/cad/pdf），`source` 为来源判别联合；未来扩展字段放 additionalProperties。
+      additionalProperties: true
+      properties:
+        kind:
+          $ref: '#/components/schemas/PreviewKind'
+        source:
+          $ref: '#/components/schemas/PreviewSource'
+        line:
+          type: integer
+          minimum: 1
+        url_suffix:
+          type: string
+          description: 原始后缀（如 #L12 或 #page=3），供未来 PDF/Office 跳页语义复用
+        client_caps:
+          type: object
+          properties:
+            supported_kinds:
+              type: array
+              items:
+                type: string
+            device_pixel_ratio:
+              type: number
+    PreviewManifestRequest:
+      type: object
+      required: [target]
+      properties:
+        target:
+          $ref: '#/components/schemas/PreviewTarget'
+        ticket_for:
+          type: array
+          items:
+            type: string
+          description: 需要签发 ticket 的 artifact 键列表（缺省全部）
+    PreviewArtifactURL:
+      type: object
+      properties:
+        url:
+          type: string
+        thumb_url:
+          type: string
+        mime:
+          type: string
+        etag:
+          type: string
+        size:
+          type: integer
+          format: int64
+        width:
+          type: integer
+        height:
+          type: integer
+    PreviewTextArtifact:
+      type: object
+      properties:
+        url:
+          type: string
+        chunk_size:
+          type: integer
+          example: 1048576
+        total_bytes:
+          type: integer
+          format: int64
+        etag:
+          type: string
+    PreviewPageItem:
+      type: object
+      description: 预留 Office/PDF 分页结构
+      properties:
+        page:
+          type: integer
+        width:
+          type: integer
+        height:
+          type: integer
+        thumb_url:
+          type: string
+        image_url:
+          type: string
+        svg_url:
+          type: string
+    PreviewPages:
+      type: object
+      description: 预留 Office/CAD 多页结构
+      properties:
+        count:
+          type: integer
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PreviewPageItem'
+    PreviewTiles:
+      type: object
+      description: 预留 CAD/大图纸瓦片金字塔结构
+      properties:
+        max_zoom:
+          type: integer
+        tile_size:
+          type: integer
+        url_template:
+          type: string
+    PreviewLayer:
+      type: object
+      description: 预留 CAD 图层结构
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        visible:
+          type: boolean
+        color:
+          type: string
+    PreviewArtifacts:
+      type: object
+      description: 预览渲染所需资源容器（统一走带 ticket 的 Gateway 鉴权代理 URL）
+      additionalProperties: true
+      properties:
+        text:
+          $ref: '#/components/schemas/PreviewTextArtifact'
+        image_preview:
+          $ref: '#/components/schemas/PreviewArtifactURL'
+        image_original:
+          $ref: '#/components/schemas/PreviewArtifactURL'
+        download:
+          $ref: '#/components/schemas/PreviewArtifactURL'
+        pages:
+          $ref: '#/components/schemas/PreviewPages'
+        tiles:
+          $ref: '#/components/schemas/PreviewTiles'
+        layers:
+          type: array
+          items:
+            $ref: '#/components/schemas/PreviewLayer'
+    PreviewLimits:
+      type: object
+      properties:
+        loaded_bytes_cap:
+          type: integer
+          format: int64
+        total_bytes:
+          type: integer
+          format: int64
+        truncated_by_cap:
+          type: boolean
+        highlight_enabled:
+          type: boolean
+        max_line_chars:
+          type: integer
+    PreviewUnsupported:
+      type: object
+      properties:
+        code:
+          type: string
+          example: UNSUPPORTED_TYPE
+        message:
+          type: string
+        suggested_action:
+          type: string
+          enum: [download, open_external, retry]
+    PreviewConversionError:
+      type: object
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+    PreviewConversion:
+      type: object
+      description: 异步转换状态机（专为 Office/CAD 预留，首版恒为 null）
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [queued, converting, ready, failed]
+        progress:
+          type: integer
+          minimum: 0
+          maximum: 100
+        engine:
+          type: string
+        poll_after_ms:
+          type: integer
+          default: 2000
+        error:
+          $ref: '#/components/schemas/PreviewConversionError'
+    PreviewManifest:
+      type: object
+      required: [kind, renderer, supported, artifacts]
+      properties:
+        kind:
+          $ref: '#/components/schemas/PreviewKind'
+        renderer:
+          type: string
+          default: builtin
+          description: 首版恒为 builtin；未来为插件标识如 plugin:office / plugin:cad
+        mime:
+          type: string
+        size:
+          type: integer
+          format: int64
+        etag:
+          type: string
+        modified_at:
+          type: string
+        encoding:
+          type: string
+          enum: [utf-8, base64]
+        language_id:
+          type: string
+        is_binary:
+          type: boolean
+        supported:
+          type: boolean
+        unsupported:
+          $ref: '#/components/schemas/PreviewUnsupported'
+        modes:
+          type: array
+          items:
+            type: string
+        limits:
+          $ref: '#/components/schemas/PreviewLimits'
+        artifacts:
+          $ref: '#/components/schemas/PreviewArtifacts'
+        conversion:
+          $ref: '#/components/schemas/PreviewConversion'
+        expires_at_ms:
+          type: integer
+          format: int64
+    JobError:
+      type: object
+      properties:
+        code:
+          type: integer
+        message:
+          type: string
+        retryable:
+          type: boolean
+        details:
+          type: object
+          additionalProperties: true
+    JobProgress:
+      type: object
+      properties:
+        current:
+          type: integer
+        total:
+          type: integer
+        label:
+          type: string
+    JobInfo:
+      type: object
+      required: [job_id, kind, state, created_at, updated_at]
+      description: |
+        §17.3 已冻结统一 JobInfo 契约。kind 常见值：prompt_delivery|attachment_upload|process_restart|session_fork|session_export|batch_action。
+        state：queued|running|succeeded|failed|cancelled。
+        created_at / updated_at 为 ISO-8601（RFC3339）字符串，格式按 §17.3 冻结结构保持字符串，不改为 _ms 整数。
+        客户端必须区分「取消 UI 订阅」与「取消服务端任务」，只有 POST /jobs/{job_id}:cancel 才真正取消。
+      properties:
+        job_id:
+          type: string
+        kind:
+          type: string
+        state:
+          type: string
+          enum: [queued, running, succeeded, failed, cancelled]
+        progress:
+          $ref: '#/components/schemas/JobProgress'
+        session_id:
+          type: string
+        created_at:
+          type: string
+          description: ISO-8601 / RFC3339 字符串
+        updated_at:
+          type: string
+          description: ISO-8601 / RFC3339 字符串
+        error:
+          $ref: '#/components/schemas/JobError'
+        result:
+          type: object
+          additionalProperties: true
+    JobQueryRequest:
+      type: object
+      required: [job_ids]
+      properties:
+        job_ids:
+          type: array
+          items:
+            type: string
+          maxItems: 200
+          description: 单次上限 200
+    JobQueryData:
+      type: object
+      required: [jobs]
+      properties:
+        jobs:
+          type: array
+          items:
+            $ref: '#/components/schemas/JobInfo'
+        missing_job_ids:
+          type: array
+          items:
+            type: string
+    JobActionData:
+      type: object
+      required: [job_id, state]
+      properties:
+        job_id:
+          type: string
+        state:
+          type: string
+          enum: [queued, running, succeeded, failed, cancelled]
+        cancelled:
+          type: boolean
+        retried:
+          type: boolean
+    OutboxDeliveryState:
+      type: string
+      enum: [pending, dispatching, withdraw_requested, withdrawn, submitted, expired_to_draft, failed]
+    OutboxPromptState:
+      type: object
+      required: [prompt_id, delivery_state, body_rev]
+      properties:
+        prompt_id:
+          type: string
+          description: 业务幂等主键，客户端气泡关联与跨设备同步只用这个
+        upstream_prompt_id:
+          type: string
+          description: 真正填进上游 URL /prompts/{id} 的 id，可轮换且不改变 body_json 字节
+        session_id:
+          type: string
+        agent_id:
+          type: string
+        delivery_seq:
+          type: integer
+          format: int64
+        delivery_state:
+          $ref: '#/components/schemas/OutboxDeliveryState'
+        body_rev:
+          type: integer
+          minimum: 1
+        accepted_as:
+          $ref: '#/components/schemas/PromptAcceptedAs'
+        job_id:
+          type: string
+        attempt_count:
+          type: integer
+        intent_ttl_ms:
+          type: integer
+          format: int64
+        created_at_ms:
+          type: integer
+          format: int64
+        updated_at_ms:
+          type: integer
+          format: int64
+        origin_user_id:
+          type: string
+        error:
+          $ref: '#/components/schemas/JobError'
+    WithdrawOutboxRequest:
+      type: object
+      properties:
+        prompt_ids:
+          type: array
+          items:
+            type: string
+          description: 指定撤回的 prompt_id 列表；缺省且 all_pending=true 时撤回该会话全部未投递项
+        all_pending:
+          type: boolean
+          default: true
+        reason:
+          type: string
+    WithdrawOutboxData:
+      type: object
+      required: [session_id]
+      properties:
+        session_id:
+          type: string
+        withdrawn_prompt_ids:
+          type: array
+          items:
+            type: string
+        withdraw_requested_prompt_ids:
+          type: array
+          items:
+            type: string
+        already_terminal_prompt_ids:
+          type: array
+          items:
+            type: string
+        gateway_outbox_pending_count:
+          type: integer
+    RecoveryRecord:
+      type: object
+      properties:
+        recovery_id:
+          type: string
+        at_ms:
+          type: integer
+          format: int64
+        channel:
+          type: string
+          enum: [A, B1, B2]
+        outcome:
+          type: string
+        reason:
+          type: string
+    RecoveryState:
+      type: object
+      required: [session_id]
+      properties:
+        session_id:
+          type: string
+        auto_recovery_enabled:
+          type: boolean
+        max_auto_recoveries:
+          type: integer
+        used_recoveries:
+          type: integer
+        fused:
+          type: boolean
+        user_halted:
+          type: boolean
+        pending_context_notes:
+          type: integer
+        restart_auto_continue:
+          type: boolean
+        recent_history:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecoveryRecord'
+    RecoveryTriggerRequest:
+      type: object
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum: [continue, explain_and_continue]
+        instruction:
+          type: string
+    RecoveryTriggerData:
+      type: object
+      properties:
+        session_id:
+          type: string
+        triggered:
+          type: boolean
+        fused:
+          type: boolean
+        recovery_id:
+          type: string
+        prompt_id:
+          type: string
+        job_id:
+          type: string
+    ProbeStatus:
+      type: object
+      properties:
+        state:
+          type: string
+          enum: [unknown, passing, failing]
+        last_checked_at_ms:
+          type: integer
+          format: int64
+        message:
+          type: string
+    ProcessUsage:
+      type: object
+      properties:
+        cpu_percent:
+          type: number
+        rss_bytes:
+          type: integer
+          format: int64
+        fd_count:
+          type: integer
+    ProcessLastExit:
+      type: object
+      properties:
+        code:
+          type: integer
+        signal:
+          type: string
+        stderr_tail:
+          type: string
+    ProcessUpstream:
+      type: object
+      properties:
+        ws_connected:
+          type: boolean
+        server_version:
+          type: string
+        protocol_version:
+          type: string
+        rtt_ms:
+          type: number
+    ProcessBusySession:
+      type: object
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+    ProcessInfo:
+      type: object
+      required: [state, mode]
+      properties:
+        state:
+          type: string
+          enum: [active, starting, stopping, inactive, restarting, backoff, failed]
+        mode:
+          type: string
+          enum: [managed, external]
+        pid:
+          type: integer
+        origin:
+          type: string
+        started_at:
+          type: string
+        uptime_sec:
+          type: integer
+          format: int64
+        restart_total:
+          type: integer
+        backoff_next_at_ms:
+          type: integer
+          format: int64
+        probes:
+          type: object
+          properties:
+            startup:
+              $ref: '#/components/schemas/ProbeStatus'
+            liveness:
+              $ref: '#/components/schemas/ProbeStatus'
+            readiness:
+              $ref: '#/components/schemas/ProbeStatus'
+        upstream:
+          $ref: '#/components/schemas/ProcessUpstream'
+        resources:
+          $ref: '#/components/schemas/ProcessUsage'
+        last_exit:
+          $ref: '#/components/schemas/ProcessLastExit'
+        busy_sessions_count:
+          type: integer
+    AdminOverviewData:
+      type: object
+      properties:
+        gateway:
+          type: object
+          properties:
+            version:
+              type: string
+            instance_id:
+              type: string
+            cpu_percent:
+              type: number
+            rss_bytes:
+              type: integer
+              format: int64
+            uptime_sec:
+              type: integer
+              format: int64
+        process:
+          $ref: '#/components/schemas/ProcessInfo'
+        online_clients:
+          type: integer
+        active_session_subscriptions:
+          type: integer
+        outbox_backlog:
+          type: integer
+        outbox_failed:
+          type: integer
+        db_size_mb:
+          type: number
+        cache_size_mb:
+          type: number
+        disk_available_mb:
+          type: number
+    ProcessStopRequest:
+      type: object
+      properties:
+        grace_period_sec:
+          type: integer
+          default: 10
+    ProcessRestartRequest:
+      type: object
+      properties:
+        grace_period_sec:
+          type: integer
+          default: 10
+        allow_interrupt_running:
+          type: boolean
+          default: false
+    ProcessActionAcceptedData:
+      type: object
+      required: [state, job_id]
+      properties:
+        state:
+          type: string
+          enum: [starting, stopping, restarting, dispatching]
+        job_id:
+          type: string
+        process:
+          $ref: '#/components/schemas/ProcessInfo'
+    AdminLogLine:
+      type: object
+      properties:
+        ts_ms:
+          type: integer
+          format: int64
+        level:
+          type: string
+        source:
+          type: string
+        line:
+          type: string
+    AdminProcessLogsData:
+      type: object
+      required: [lines]
+      properties:
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminLogLine'
+    ConnectionInfo:
+      type: object
+      required: [conn_id]
+      properties:
+        conn_id:
+          type: string
+        user_id:
+          type: string
+        device_name:
+          type: string
+        remote_addr:
+          type: string
+        connected_at_ms:
+          type: integer
+          format: int64
+        subscriptions:
+          type: array
+          items:
+            type: string
+          description: 订阅的会话通道标识
+        lag:
+          type: integer
+          format: int64
+        buffered_bytes:
+          type: integer
+          format: int64
+        rtt_ms:
+          type: number
+        client_version:
+          type: string
+    AdminConnectionsData:
+      type: object
+      required: [connections]
+      properties:
+        connections:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConnectionInfo'
+    DisconnectConnectionRequest:
+      type: object
+      properties:
+        revoke_refresh_tokens:
+          type: boolean
+          default: false
+    DisconnectConnectionData:
+      type: object
+      required: [conn_id, disconnected]
+      properties:
+        conn_id:
+          type: string
+        disconnected:
+          type: boolean
+        revoked_refresh_tokens:
+          type: boolean
+    GovernanceEvent:
+      type: object
+      required: [id, type, at_ms]
+      properties:
+        id:
+          type: integer
+          format: int64
+        type:
+          type: string
+          description: 如 queue.reordered、session.stopped、access.revoked 等
+        at_ms:
+          type: integer
+          format: int64
+        user_id:
+          type: string
+        session_id:
+          type: string
+        workspace_id:
+          type: string
+        summary:
+          type: string
+        data:
+          type: object
+          additionalProperties: true
+    AdminEventsData:
+      type: object
+      required: [events]
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/GovernanceEvent'
+        next_before_id:
+          type: integer
+          format: int64
+    DiagnosticsExportData:
+      type: object
+      required: [id, download_url]
+      properties:
+        id:
+          type: string
+        download_url:
+          type: string
+        expires_at_ms:
+          type: integer
+          format: int64
+    ResubscribeData:
+      type: object
+      required: [session_id, resubscribed]
+      properties:
+        session_id:
+          type: string
+        resubscribed:
+          type: boolean
+        subscribers:
+          type: integer
+    RiverQueueInfo:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        available:
+          type: integer
+        pending:
+          type: integer
+        running:
+          type: integer
+        retryable:
+          type: integer
+        scheduled:
+          type: integer
+        failed:
+          type: integer
+        completed:
+          type: integer
+    RiverJobInfo:
+      type: object
+      required: [river_job_id, kind, state]
+      properties:
+        river_job_id:
+          type: integer
+          format: int64
+        kind:
+          type: string
+        state:
+          type: string
+          enum: [available, pending, running, retryable, scheduled, completed, discarded, cancelled]
+        queue:
+          type: string
+        attempt:
+          type: integer
+        max_attempts:
+          type: integer
+        errors:
+          type: array
+          items:
+            type: string
+        created_at:
+          type: string
+        scheduled_at:
+          type: string
+        args_preview:
+          type: object
+          additionalProperties: true
+    AdminQueuesData:
+      type: object
+      required: [queues]
+      properties:
+        queues:
+          type: array
+          items:
+            $ref: '#/components/schemas/RiverQueueInfo'
+        failed_jobs:
+          type: array
+          items:
+            $ref: '#/components/schemas/RiverJobInfo'
+    AdminQueueRetryData:
+      type: object
+      required: [river_job_id, retried]
+      properties:
+        river_job_id:
+          type: integer
+          format: int64
+        retried:
+          type: boolean
+        state:
+          type: string
+    AuthSessionResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/AuthSession'
+    UserResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/User'
+    PairingInfoResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/PairingInfo'
+    InviteListResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/InviteList'
+    InviteResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/Invite'
+    InviteDeleteResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/InviteDeleteData'
+    GatewayInfoResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/GatewayInfo'
+    MetaResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/Meta'
+    SyncListResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/SyncList'
+    ProjectListResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/ProjectList'
+    ProjectMembersResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/ProjectMembers'
+    ProjectMemberResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/ProjectMember'
+    JoinRequestsResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/JoinRequests'
+    JoinRequestResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/JoinRequest'
+    ProjectArchiveResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/ProjectArchiveData'
+    SessionListResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/SessionList'
+    CreateSessionResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/CreateSessionData'
+    CreateSessionAcceptedResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/CreateSessionAcceptedData'
+    SessionResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/Session'
+    ProfileUpdateResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/ProfileUpdateData'
+    SessionAclResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/SessionAcl'
+    MarkReadResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/MarkReadData'
+    SessionActionResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/SessionActionData'
+    CompactResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/CompactData'
+    UndoResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/UndoData'
+    TakeoverResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/TakeoverData'
+    BtwResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/BtwData'
+    PromptCommitResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/PromptCommitSuccessData'
+    PromptCommitAcceptedResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/PromptCommitAcceptedData'
+    StopSessionResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/StopSessionData'
+    ForkSessionResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/ForkSessionData'
+    ForkSessionAcceptedResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/ForkSessionAcceptedData'
+    QueueOrderResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/QueueOrderData'
+    QueueAbortResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/QueueAbortData'
+    InteractionRespondResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/InteractionRespondData'
+    DraftListResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/DraftList'
+    AttachmentUploadResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/AttachmentUploadData'
+    PreviewManifestResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/PreviewManifest'
+    JobQueryResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/JobQueryData'
+    JobActionResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/JobActionData'
+    OutboxPromptResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/OutboxPromptState'
+    WithdrawOutboxResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/WithdrawOutboxData'
+    RecoveryStateResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/RecoveryState'
+    RecoveryTriggerResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/RecoveryTriggerData'
+    AdminOverviewResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/AdminOverviewData'
+    ProcessResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/ProcessInfo'
+    ProcessActionAcceptedResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/ProcessActionAcceptedData'
+    AdminProcessLogsResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/AdminProcessLogsData'
+    AdminConnectionsResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/AdminConnectionsData'
+    DisconnectConnectionResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/DisconnectConnectionData'
+    AdminEventsResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/AdminEventsData'
+    DiagnosticsExportResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/DiagnosticsExportData'
+    ResubscribeResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/ResubscribeData'
+    AdminQueuesResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/AdminQueuesData'
+    AdminQueueRetryResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/AdminQueueRetryData'

@@ -1,0 +1,2309 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/simiooo/kimi-gateway/protocol/ws-protocol.schema.json",
+  "title": "Kimi Gateway WebSocket Protocol v1",
+  "description": "Gateway ↔ App WebSocket 控制帧契约（依据 docs/PLAN.md v1.5 §22.5(C)、§4.1、§20.2(B)、§22.15、§22.16、§22.17 冻结）。WSS 端点 /api/v1/ws。外层信封：{type:string, request_id?:string, channel:'sync'|'collab'|'admin'|'presence'|'system', payload?:object, bin?:string(base64)}。collab.* 的 bin 是 base64 编码的 Yjs Sync/Awareness 二进制。客户端遇到不认识 type 或未知可选字段必须忽略。",
+  "type": "object",
+  "required": [
+    "type",
+    "channel"
+  ],
+  "properties": {
+    "type": {
+      "type": "string",
+      "description": "消息 type；C→S 合法取值见 $defs.clientTypeEnum，S→C 合法取值见 $defs.serverTypeEnum"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "channel": {
+      "$ref": "#/$defs/channel"
+    },
+    "payload": {
+      "type": "object"
+    },
+    "bin": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "description": "base64 编码二进制，仅 collab 通道携带 Yjs Sync v1/v2 / Awareness 消息"
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/clientEnvelope"
+    },
+    {
+      "$ref": "#/$defs/serverEnvelope"
+    }
+  ],
+  "$defs": {
+    "envelopeBase": {
+      "type": "object",
+      "description": "§22.5(C) 外层信封：{type, request_id?, channel, payload?, bin?}。未知字段客户端必须忽略。",
+      "required": [
+        "type",
+        "channel"
+      ],
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string",
+          "description": "上行请求可选关联 ID；response 帧原样回带对应 request_id"
+        },
+        "channel": {
+          "$ref": "#/$defs/channel"
+        },
+        "payload": {
+          "type": "object"
+        },
+        "bin": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "description": "base64 编码二进制，仅 collab 通道（collab.sync / collab.awareness）携带 Yjs Sync v1/v2 / Awareness 消息"
+        }
+      }
+    },
+    "channel": {
+      "type": "string",
+      "enum": [
+        "sync",
+        "collab",
+        "admin",
+        "presence",
+        "system"
+      ],
+      "description": "逻辑通道：sync 业务同步与事件流；collab Yjs 草稿房间二进制；admin 诊断/日志流；presence 在线成员；system 心跳与应答"
+    },
+    "clientTypeEnum": {
+      "type": "string",
+      "description": "C→S 消息 type 合法取值",
+      "enum": [
+        "sub.sync",
+        "unsub",
+        "sync.digest",
+        "composer.commit_send",
+        "composer.cancel_delivery",
+        "collab.sync",
+        "collab.awareness",
+        "task.watch",
+        "task.unwatch",
+        "task.stop",
+        "task.background",
+        "ping",
+        "admin.diag.subscribe",
+        "admin.diag.unsubscribe",
+        "admin.logs.subscribe",
+        "admin.events.subscribe"
+      ]
+    },
+    "serverTypeEnum": {
+      "type": "string",
+      "description": "S→C 消息 type 合法取值",
+      "enum": [
+        "response",
+        "pong",
+        "sync.ready",
+        "sync.snapshot",
+        "sync.catchup",
+        "sync.reset_required",
+        "sync.resync_required",
+        "digest_ack",
+        "ev",
+        "session_summary.updated",
+        "interaction_decided",
+        "draft.bound",
+        "draft.expired_restored",
+        "prompt_delivery",
+        "job.updated",
+        "process.state_changed",
+        "gateway.notice",
+        "presence.state",
+        "access.revoked",
+        "admin.diag.snapshot",
+        "admin.log.line",
+        "stop.completed",
+        "read_state",
+        "side_chat.added",
+        "queue_stale_flags"
+      ]
+    },
+    "clientEnvelope": {
+      "oneOf": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "sub.sync"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/SubSyncPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "unsub"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/UnsubPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "sync.digest"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/SyncDigestPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "composer.commit_send"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/ComposerCommitSendPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "composer.cancel_delivery"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/ComposerCancelDeliveryPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "collab.sync"
+                },
+                "channel": {
+                  "const": "collab"
+                },
+                "payload": {
+                  "$ref": "#/$defs/CollabSyncPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "collab.awareness"
+                },
+                "channel": {
+                  "const": "collab"
+                },
+                "payload": {
+                  "$ref": "#/$defs/CollabAwarenessPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "task.watch"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/TaskCommandPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "task.unwatch"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/TaskCommandPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "task.stop"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/TaskCommandPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "task.background"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/TaskCommandPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "ping"
+                },
+                "channel": {
+                  "const": "system"
+                },
+                "payload": {
+                  "$ref": "#/$defs/PingPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "admin.diag.subscribe"
+                },
+                "channel": {
+                  "const": "admin"
+                },
+                "payload": {
+                  "$ref": "#/$defs/AdminSubscriptionPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "admin.diag.unsubscribe"
+                },
+                "channel": {
+                  "const": "admin"
+                },
+                "payload": {
+                  "$ref": "#/$defs/AdminSubscriptionPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "admin.logs.subscribe"
+                },
+                "channel": {
+                  "const": "admin"
+                },
+                "payload": {
+                  "$ref": "#/$defs/AdminSubscriptionPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "admin.events.subscribe"
+                },
+                "channel": {
+                  "const": "admin"
+                },
+                "payload": {
+                  "$ref": "#/$defs/AdminSubscriptionPayload"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "serverEnvelope": {
+      "oneOf": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "response"
+                },
+                "channel": {
+                  "const": "system"
+                },
+                "payload": {
+                  "$ref": "#/$defs/ResponsePayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "pong"
+                },
+                "channel": {
+                  "const": "system"
+                },
+                "payload": {
+                  "$ref": "#/$defs/PingPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "sync.ready"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/SyncReadyPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "sync.snapshot"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/SyncSnapshotPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "sync.catchup"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/SyncCatchupPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "sync.reset_required"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/SyncResetRequiredPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "sync.resync_required"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/SyncResyncRequiredPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "digest_ack"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/DigestAckPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "ev"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/EvPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "session_summary.updated"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/SessionSummaryUpdatedPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "interaction_decided"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/InteractionDecidedPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "draft.bound"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/DraftBoundPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "draft.expired_restored"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/DraftExpiredRestoredPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "prompt_delivery"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/PromptDeliveryPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "job.updated"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/JobUpdatedPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "process.state_changed"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/ProcessStateChangedPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "gateway.notice"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/GatewayNoticePayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "presence.state"
+                },
+                "channel": {
+                  "const": "presence"
+                },
+                "payload": {
+                  "$ref": "#/$defs/PresenceStatePayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "access.revoked"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/AccessRevokedPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "admin.diag.snapshot"
+                },
+                "channel": {
+                  "const": "admin"
+                },
+                "payload": {
+                  "$ref": "#/$defs/AdminDiagSnapshotPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "admin.log.line"
+                },
+                "channel": {
+                  "const": "admin"
+                },
+                "payload": {
+                  "$ref": "#/$defs/AdminLogLinePayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "stop.completed"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/StopCompletedPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "read_state"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/ReadStatePayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "side_chat.added"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/SideChatAddedPayload"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/envelopeBase"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type",
+                "channel"
+              ],
+              "properties": {
+                "type": {
+                  "const": "queue_stale_flags"
+                },
+                "channel": {
+                  "const": "sync"
+                },
+                "payload": {
+                  "$ref": "#/$defs/QueueStaleFlagsPayload"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "DigestItem": {
+      "type": "object",
+      "required": [
+        "session_id",
+        "cursor"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "agent_id": {
+          "type": "string",
+          "default": "main"
+        },
+        "cursor": {
+          "type": "string",
+          "description": "不透明游标，客户端严禁解析，只原样持久化回传"
+        }
+      }
+    },
+    "SyncHeadMarker": {
+      "type": "object",
+      "required": [
+        "cursor",
+        "updated_at_ms"
+      ],
+      "description": "§20.2(B) 头校验标记；客户端比较本地 head_marker.cursor 是否与服务端返回一致即可判断已追平最新尾部",
+      "properties": {
+        "cursor": {
+          "type": "string"
+        },
+        "last_turn_id": {
+          "type": "string"
+        },
+        "updated_at_ms": {
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "SubSyncPayload": {
+      "type": "object",
+      "required": [
+        "session_id"
+      ],
+      "description": "订阅会话详情增量流（Gateway 校验 ACL）",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "agent_id": {
+          "type": "string",
+          "default": "main"
+        },
+        "agent_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cursor": {
+          "type": "string",
+          "description": "不透明游标，首版可缺省触发快照"
+        }
+      }
+    },
+    "UnsubPayload": {
+      "type": "object",
+      "required": [
+        "session_id"
+      ],
+      "description": "退订详情流（降级回列表投影）",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "agent_id": {
+          "type": "string"
+        },
+        "agent_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "SyncDigestPayload": {
+      "type": "object",
+      "required": [
+        "items",
+        "list_rev"
+      ],
+      "description": "每 30s（弱网 20s）对账帧",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DigestItem"
+          }
+        },
+        "list_rev": {
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "ComposerCommitSendPayload": {
+      "type": "object",
+      "required": [
+        "prompt_id"
+      ],
+      "description": "WS 备用发送入口；载荷同 REST POST /api/v1/sessions/{sid}/prompts:commit body",
+      "properties": {
+        "prompt_id": {
+          "type": "string"
+        },
+        "payload_source": {
+          "type": "string",
+          "enum": [
+            "consume_room",
+            "fixed_payload"
+          ],
+          "default": "consume_room"
+        },
+        "agent_id": {
+          "type": "string",
+          "default": "main"
+        },
+        "client_yjs_update": {
+          "type": "string",
+          "contentEncoding": "base64"
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "args": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "delivery": {
+          "type": "string",
+          "enum": [
+            "queue",
+            "steer"
+          ]
+        },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "ComposerCancelDeliveryPayload": {
+      "type": "object",
+      "required": [
+        "prompt_id"
+      ],
+      "description": "取消尚未提交/在途的发送意图",
+      "properties": {
+        "prompt_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "agent_id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "CollabSyncPayload": {
+      "type": "object",
+      "description": "草稿房间 Yjs Sync；二进制内容在信封 bin 字段（base64）；服务端按房间与角色校验，viewer 拒写 sync",
+      "properties": {
+        "room_key": {
+          "type": "string",
+          "description": "三元组草稿键的规范化字符串，如 s:{session_id}:a:{agent_id} 或 n:{workspace_id}:{draft_ulid}"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "agent_id": {
+          "type": "string"
+        },
+        "draft_ulid": {
+          "type": "string"
+        },
+        "schema_version": {
+          "type": "integer"
+        }
+      }
+    },
+    "CollabAwarenessPayload": {
+      "type": "object",
+      "description": "草稿房间 Awareness（光标/选择/typing）；二进制在 bin；viewer 放行 awareness 但仍不得写 sync",
+      "properties": {
+        "room_key": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "agent_id": {
+          "type": "string"
+        },
+        "client_id": {
+          "type": "string"
+        }
+      }
+    },
+    "TaskCommandPayload": {
+      "type": "object",
+      "required": [
+        "session_id"
+      ],
+      "description": "透传封装上游 WS 任务命令 task.watch/task.unwatch/task.stop/task.background（校验会话 ACL）",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "agent_id": {
+          "type": "string",
+          "default": "main"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "since_offset": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "tail_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1048576
+        }
+      }
+    },
+    "PingPayload": {
+      "type": "object",
+      "properties": {
+        "ts_ms": {
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "AdminSubscriptionPayload": {
+      "type": "object",
+      "description": "admin 通道订阅/退订诊断指标、日志或治理事件流",
+      "properties": {
+        "topics": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tail": {
+          "type": "integer"
+        },
+        "since_id": {
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "ResponsePayload": {
+      "type": "object",
+      "required": [
+        "code"
+      ],
+      "description": "对应带 request_id 的上行请求回复；code===0 成功",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "msg": {
+          "type": "string"
+        },
+        "data": {},
+        "details": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "SyncReadyPayload": {
+      "type": "object",
+      "required": [
+        "mode",
+        "cursor",
+        "head_marker"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "agent_id": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "delta",
+            "snapshot"
+          ]
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "head_marker": {
+          "$ref": "#/$defs/SyncHeadMarker"
+        },
+        "epoch": {
+          "type": "string"
+        },
+        "current_seq": {
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "SyncEvent": {
+      "type": "object",
+      "required": [
+        "seq"
+      ],
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "SyncSnapshotPayload": {
+      "type": "object",
+      "required": [
+        "session_id",
+        "agent_id",
+        "epoch",
+        "base_seq",
+        "cursor",
+        "head_marker",
+        "turns",
+        "has_more",
+        "states"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "agent_id": {
+          "type": "string"
+        },
+        "epoch": {
+          "type": "string"
+        },
+        "base_seq": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "head_marker": {
+          "$ref": "#/$defs/SyncHeadMarker"
+        },
+        "turns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "has_more": {
+          "type": "boolean"
+        },
+        "states": {
+          "type": "object",
+          "description": "agent/context/goal/todo/queue/task.list 最新快照",
+          "additionalProperties": true
+        }
+      }
+    },
+    "SyncCatchupPayload": {
+      "type": "object",
+      "required": [
+        "session_id",
+        "agent_id",
+        "events",
+        "cursor",
+        "head_marker"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "agent_id": {
+          "type": "string"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SyncEvent"
+          }
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "head_marker": {
+          "$ref": "#/$defs/SyncHeadMarker"
+        }
+      }
+    },
+    "SyncResetRequiredPayload": {
+      "type": "object",
+      "required": [
+        "reason"
+      ],
+      "description": "cursor 不可解析/跨 epoch 失效时显式返回，客户端走快照流程替换对应区间",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "agent_id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "SyncResyncRequiredPayload": {
+      "type": "object",
+      "required": [
+        "reason"
+      ],
+      "description": "慢消费保护主动要求客户端快照对齐",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "agent_id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "DigestAckPayload": {
+      "type": "object",
+      "required": [
+        "ok"
+      ],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "reset_channels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "session_id": {
+                "type": "string"
+              },
+              "agent_id": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "list_reset": {
+          "type": "boolean"
+        },
+        "head": {
+          "$ref": "#/$defs/SyncHeadMarker"
+        },
+        "list_rev": {
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "EvPayload": {
+      "type": "object",
+      "required": [
+        "last_cursor",
+        "payload"
+      ],
+      "description": "上游事件流统一包装帧：{type:'ev', session_id?, agent_id?, channel_seq?, last_cursor, payload:<原始上游帧>}",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "agent_id": {
+          "type": "string"
+        },
+        "channel_seq": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "last_cursor": {
+          "type": "string"
+        },
+        "payload": {
+          "type": "object",
+          "description": "原始上游帧（turn/item/item.delta/queue/agent/context/goal/todo/task/task.list/interaction/turns/turns.removed/turns.failed/notice/session_event/ui_preferences 等）",
+          "additionalProperties": true
+        }
+      }
+    },
+    "SessionSummaryItem": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "workspace_id": {
+          "type": "string"
+        },
+        "activity": {
+          "type": "string",
+          "enum": [
+            "idle",
+            "turn",
+            "background"
+          ]
+        },
+        "busy": {
+          "type": "boolean"
+        },
+        "compacting": {
+          "type": "boolean"
+        },
+        "pending_interaction": {
+          "type": "string",
+          "enum": [
+            "none",
+            "approval",
+            "question"
+          ]
+        },
+        "pending_approval_count": {
+          "type": "integer"
+        },
+        "pending_question_count": {
+          "type": "integer"
+        },
+        "last_turn_outcome": {
+          "type": "string",
+          "enum": [
+            "completed",
+            "failed",
+            "interrupted"
+          ]
+        },
+        "unread": {
+          "type": "boolean"
+        },
+        "unread_count": {
+          "type": "integer"
+        },
+        "running_subagent_count": {
+          "type": "integer"
+        },
+        "side_chat_count": {
+          "type": "integer"
+        },
+        "updated_at_ms": {
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "SessionSummaryUpdatedPayload": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/SessionSummaryItem"
+        }
+      ],
+      "type": "object",
+      "required": [
+        "session_id"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/SessionSummaryItem"
+        }
+      }
+    },
+    "InteractionDecidedPayload": {
+      "type": "object",
+      "required": [
+        "session_id",
+        "interaction_id",
+        "outcome"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "interaction_id": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "approved",
+            "rejected",
+            "cancelled",
+            "answered",
+            "dismissed"
+          ]
+        },
+        "decided_by": {
+          "type": "string"
+        },
+        "decided_at_ms": {
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "DraftBoundPayload": {
+      "type": "object",
+      "required": [
+        "draft_ulid",
+        "session_id"
+      ],
+      "properties": {
+        "draft_ulid": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      }
+    },
+    "DraftExpiredRestoredPayload": {
+      "type": "object",
+      "required": [
+        "prompt_id",
+        "session_id"
+      ],
+      "description": "超 TTL 未发出消息已自动转回个人草稿通知",
+      "properties": {
+        "prompt_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "agent_id": {
+          "type": "string"
+        },
+        "user_id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "content_preview": {
+          "type": "string"
+        },
+        "restored_at_ms": {
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "PromptDeliveryPayload": {
+      "type": "object",
+      "required": [
+        "prompt_id",
+        "state"
+      ],
+      "description": "异步发送投递结果推送",
+      "properties": {
+        "prompt_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "agent_id": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "submitted",
+            "failed",
+            "dispatching",
+            "withdrawn",
+            "expired_to_draft"
+          ]
+        },
+        "accepted_as": {
+          "type": "string",
+          "enum": [
+            "turn",
+            "steer",
+            "queue"
+          ]
+        },
+        "delivery_state": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "dispatching",
+            "withdraw_requested",
+            "withdrawn",
+            "submitted",
+            "expired_to_draft",
+            "failed"
+          ]
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "integer"
+            },
+            "message": {
+              "type": "string"
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "details": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        }
+      }
+    },
+    "JobUpdatedPayload": {
+      "type": "object",
+      "required": [
+        "job_id",
+        "kind",
+        "state"
+      ],
+      "description": "统一 JobInfo 进度推送（字段同 §17.3 JobInfo；created_at/updated_at 为 ISO-8601 字符串）",
+      "properties": {
+        "job_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "queued",
+            "running",
+            "succeeded",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "progress": {
+          "type": "object",
+          "properties": {
+            "current": {
+              "type": "integer"
+            },
+            "total": {
+              "type": "integer"
+            },
+            "label": {
+              "type": "string"
+            }
+          }
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "integer"
+            },
+            "message": {
+              "type": "string"
+            },
+            "retryable": {
+              "type": "boolean"
+            }
+          }
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "ProcessStateChangedPayload": {
+      "type": "object",
+      "required": [
+        "state"
+      ],
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "active",
+            "starting",
+            "stopping",
+            "inactive",
+            "restarting",
+            "backoff",
+            "failed"
+          ]
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "managed",
+            "external"
+          ]
+        },
+        "pid": {
+          "type": "integer"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "at_ms": {
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "GatewayNoticePayload": {
+      "type": "object",
+      "required": [
+        "message"
+      ],
+      "description": "Gateway 自愈/治理提示通知（可点停止自动恢复）",
+      "properties": {
+        "code": {
+          "type": "integer"
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "info",
+            "warning",
+            "error"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "upstream_status": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "degraded"
+          ]
+        },
+        "at_ms": {
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "PresenceUser": {
+      "type": "object",
+      "required": [
+        "user_id"
+      ],
+      "properties": {
+        "user_id": {
+          "type": "string"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "avatar_color": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "online",
+            "editing",
+            "viewing",
+            "away"
+          ]
+        }
+      }
+    },
+    "PresenceStatePayload": {
+      "type": "object",
+      "required": [
+        "users"
+      ],
+      "description": "房间在线人员摘要（非 CRDT Awareness 部分的成员在线进出通知）",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "room_key": {
+          "type": "string"
+        },
+        "users": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PresenceUser"
+          }
+        }
+      }
+    },
+    "AccessRevokedPayload": {
+      "type": "object",
+      "required": [
+        "scope"
+      ],
+      "description": "用户被移出项目/会话 ACL 时推送并强制退订相关房间",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": [
+            "gateway",
+            "project",
+            "session"
+          ]
+        },
+        "workspace_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "AdminDiagSnapshotPayload": {
+      "type": "object",
+      "properties": {
+        "ts_ms": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "metrics": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "AdminLogLinePayload": {
+      "type": "object",
+      "required": [
+        "line"
+      ],
+      "properties": {
+        "ts_ms": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "level": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "line": {
+          "type": "string"
+        }
+      }
+    },
+    "StopCompletedPayload": {
+      "type": "object",
+      "required": [
+        "session_id",
+        "scope"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "all_pending",
+            "active"
+          ]
+        },
+        "withdrawn_count": {
+          "type": "integer"
+        },
+        "withdrawn_prompt_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "gateway_outbox_pending_count": {
+          "type": "integer"
+        }
+      }
+    },
+    "ReadStatePayload": {
+      "type": "object",
+      "required": [
+        "session_id"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "last_read_at_ms": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "unread": {
+          "type": "boolean"
+        }
+      }
+    },
+    "SideChatAddedPayload": {
+      "type": "object",
+      "required": [
+        "session_id",
+        "agent_id"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "agent_id": {
+          "type": "string"
+        },
+        "created_by": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "created_at_ms": {
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "QueueStaleItem": {
+      "type": "object",
+      "required": [
+        "prompt_id",
+        "stale"
+      ],
+      "properties": {
+        "prompt_id": {
+          "type": "string"
+        },
+        "waited_ms": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "stale": {
+          "type": "boolean"
+        }
+      }
+    },
+    "QueueStaleFlagsPayload": {
+      "type": "object",
+      "required": [
+        "session_id",
+        "items"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "agent_id": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/QueueStaleItem"
+          }
+        }
+      }
+    }
+  }
+}
