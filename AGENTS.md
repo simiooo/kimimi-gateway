@@ -41,7 +41,7 @@
 - **锁与并发**：所有共享状态有明确分片锁或 `room.mu`；锁内不做上游网络 I/O、不开长 DB 事务；`ygo` 类型句柄在 `doc.Transact` 外预取，不在 `Transact` 内调 `GetText`/`GetMap`，`Transact` 内不做 I/O（panic 不回滚）。`DraftRoom` 卸载时 `doc.Destroy()` 后指针作废。
 
 ## 测试与汇报
-- 提交前至少跑通相关包的 `go test -race ./internal/<pkg>/...` 与 `go vet ./...`，保证 `gofmt` 无 diff（提交钩子会拦截未格式化 Go 文件与 GOOS 后缀文件名）。
+- 提交前至少跑通相关包的 `go test ./internal/<pkg>/...` 及 `CGO_ENABLED=1 go test -race ./internal/<pkg>/...`（本机有 gcc 支持 race，但 release 构建保持 `CGO_ENABLED=0`） 与 `go vet ./...`，保证 `gofmt` 无 diff（提交钩子会拦截未格式化 Go 文件与 GOOS 后缀文件名）。
 - 子代理完成汇报**只写 4 项**：① 改动文件清单；② 实跑命令与真实结果（贴关键输出摘要，未跑通如实写失败原因，绝不伪造 PASS）；③ 契约/接口建议；④ 阻塞或风险。
 
 ## 中国软件源与镜像（强制统一）
