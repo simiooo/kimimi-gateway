@@ -18,7 +18,7 @@
 | `internal/delivery` | Prompt 投递编排器：实现 `jobs.PromptDeliverer`，封装 outbox 三检查点、`upstream_prompt_id` 轮换、固定 body 重试、超时对账、41003 预入队重传、草稿失败/撤回/过期 CRDT 补偿与投递通知 | 待分配（目录 `internal/delivery`） |
 | `internal/projects` | 项目列表投影/详情、多文件夹新建/加入/编辑/归档/恢复/注销/认领、成员 ACL、目录浏览代理与 `fs::suggest` 白名单代理、`fs::home` 过滤 | 待分配（`internal/projects`） |
 | `internal/sessions` | 会话列表/详情/创建/改名/元数据/归档/恢复/删除/Pin/侧聊创建与关闭/ACL 管理/markRead、fork 3 模式编排（含 `preparing_fork` 与 `fork_operations` 表） | GW-SS1 在途（分支 `feat/sessions`） |
-| `internal/interactions` | 审批/问答列表与回复（L5 锁+上游代理+幂等收敛）与广播 | 待分配（`internal/interactions`） |
+| `internal/interactions` | 审批/问答列表与回复（L5 锁+上游代理+幂等收敛）与广播 | 已在 main（CTO 实现，`NewService` + `NewHandler`，广播统一接 `locks.Manager.OnInteractionDecided`） |
 | `internal/attachments` | Gateway 附件流式上传/断点 `Upload-Offset`/sha256/单飞合并、River 转存上游 `/files`、过期重传、缩略图 `imaging`、配额与 TTL 清理 | 待分配（`internal/attachments`） |
 | `internal/preview` | 预览路径黑名单（`.env`/私钥/密钥文件等）与路径白名单、PreviewManifest 签发（Office/CAD/PDF 预留返回不支持占位）、HMAC 短期 ticket（5min，绑定 realpath+GET scope）、Range/ETag/304 流式读取与大小/分块限制 | 待分配（`internal/preview`） |
 | `internal/locks` 见上 |  |  |
