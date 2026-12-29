@@ -88,6 +88,18 @@
       "dependsOn": [
         "GW-C0"
       ]
+    },
+    {
+      "id": "GW-C1",
+      "title": "Yjs DraftRoom atomic consume, persistence, idle unload and compaction",
+      "branch": "feat/collab-room",
+      "worktree": "/mnt/game/kimi-wt/gateway/collab-room",
+      "owner": "gw-collab",
+      "model": "StepFun/deepseek-v4.1-flash",
+      "status": "in_progress",
+      "dependsOn": [
+        "GW-S1"
+      ]
     }
   ]
 }
