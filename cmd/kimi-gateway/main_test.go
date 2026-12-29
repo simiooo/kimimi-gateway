@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"testing"
@@ -23,32 +24,41 @@ func TestRunServeHealthzAndGracefulShutdown(t *testing.T) {
 	cfg.Server.ListenAddr = addr
 	cfg.Server.DataDir = t.TempDir()
 
+	client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 2 * time.Second}
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- runServe(ctx, cfg) }()
 
 	deadline := time.Now().Add(3 * time.Second)
-	var lastErr error
+	healthy := false
 	for time.Now().Before(deadline) {
-		resp, err := http.Get("http://" + addr + "/healthz")
+		resp, err := client.Get("http://" + addr + "/healthz")
 		if err == nil {
-			if resp.StatusCode != http.StatusOK {
-				lastErr = err
-			} else {
-				_ = resp.Body.Close()
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				healthy = true
 				break
 			}
-			_ = resp.Body.Close()
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	resp, err := http.Get("http://" + addr + "/api/v1/gateway/info")
-	if err != nil {
-		t.Fatalf("gateway/info request failed: %v (last=%v)", err, lastErr)
+	if !healthy {
+		t.Fatalf("server did not become healthy on %s", addr)
 	}
-	defer resp.Body.Close()
+
+	resp, err := client.Get("http://" + addr + "/api/v1/gateway/info")
+	if err != nil {
+		t.Fatalf("gateway/info request failed: %v", err)
+	}
+	raw, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
 	var body map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	if err := json.Unmarshal(raw, &body); err != nil {
 		t.Fatalf("decode json: %v", err)
 	}
 	if body["code"].(float64) != 0 {
