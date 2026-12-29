@@ -8,6 +8,8 @@ database:
   max_idle_conns: 4
 upstream:
   base_url: "http://127.0.0.1:58627"
+  # 上游 Kimi home 目录（找 server.token）；留空则读 KIMI_CODE_HOME 或 ~/.kimi-code
+  home_dir: ""
   request_timeout: 30s
   ws_shards: 4
 tenancy:
@@ -19,3 +21,11 @@ auth:
   refresh_token_ttl: 720h
 supervisor:
   mode: "external"
+
+# 自动恢复（autoHealer）：默认启用预算/去重/冷却等六闸保护，但不自动改写 config.toml Hook 配置。
+# 如需让 Hook 辅助投递上下文 notes / StopFailure 自愈，显式把 manage_hooks 改为 true。
+auto_recovery:
+  enabled: true
+  manage_hooks: false
+  config_path: ""
+  auto_on_stop_failure: true

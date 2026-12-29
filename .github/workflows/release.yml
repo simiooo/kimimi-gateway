@@ -73,13 +73,15 @@ jobs:
           VERSION="${{ steps.meta.outputs.version }}"
           LDFLAGS="-s -w -X github.com/simiooo/kimimi-gateway/internal/version.Version=${VERSION}"
           mkdir -p dist
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
             os="${target%/*}"
             arch="${target#*/}"
             pkg="kimimi-gateway_${VERSION}_${os}_${arch}"
             work="dist/pkg/${pkg}/kimimi-gateway"
             mkdir -p "$work"
-            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="$LDFLAGS" -o "$work/kimimi-gateway" ./cmd/kimi-gateway
+            bin_name="kimimi-gateway"
+            if [ "$os" = "windows" ]; then bin_name="kimimi-gateway.exe"; fi
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="$LDFLAGS" -o "$work/$bin_name" ./cmd/kimi-gateway
             cp deploy/config.example.yaml deploy/kimimi-gateway.service "$work/"
             cp README.md "$work/README.md"
             tar -C "dist/pkg/${pkg}" -czf "dist/${pkg}.tar.gz" kimimi-gateway
@@ -98,7 +100,8 @@ jobs:
 
           ### 平台包
           - linux_amd64 / linux_arm64：Linux 服务器与 NAS
-          - darwin_amd64 / darwin_arm64：macOS
+          - darwin_amd64 / darwin_arm64：macOS（Intel / Apple Silicon）
+          - windows_amd64：Windows 10/11 x64（解压后用系统自带 tar 或资源管理器解压 tar.gz，包内为 kimimi-gateway.exe）
 
           ### 安装（Linux 用户级 systemd 推荐）
           1. 解压对应架构 tar.gz，将包内 kimimi-gateway 复制到 ~/.local/bin/kimimi-gateway 并 chmod +x
@@ -108,7 +111,7 @@ jobs:
           5. 如希望退出登录后继续运行：loginctl enable-linger \$USER
 
           ### 说明
-          本包由 GitHub Actions 自动测试与交叉编译产出；开发期版本会随功能合入持续发布更新。
+          本包由 GitHub Actions 自动测试与交叉编译产出；本版本包含完整的网关路由、WSS 多通道同步、CRDT 草稿协同、River 持久投递队列、进程托管与云原生探针。
 
           SHA256 校验：sha256sum -c SHA256SUMS.txt
           EOF

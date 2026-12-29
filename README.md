@@ -7,7 +7,7 @@ Kimi CLI 远程协同网关（Go Sidecar）。它连接运行在宿主机上的�
 - 配对客户端仓库（APK 下载）：`https://github.com/simiooo/kimimi-client`
 - 总体设计方案：`docs/PLAN.md`（v1.5）｜协作规范：`AGENTS.md`
 
-> 阶段说明：本仓库正在按里程碑并行合入全量功能，Release 包按版本持续更新。当前 `serve` 已实装：进程单实例锁、自动 SQL/River 迁移、认证路由（`/api/v1/auth/*`、`/api/v1/admin/invites`）、`/healthz`、`/readyz`、`/metrics`、`/api/v1/gateway/info` 与 `sd_notify`（`READY=1`、`STOPPING=1` 与 watchdog）。会话/项目/投递/预览等完整业务路由在各版本 Release Notes 中说明开放进度。
+> 实现说明：`serve` 已完成全量业务装配：进程单实例锁、自动 SQL/River 迁移、JWT 登录/bootstrap/邀请/refresh 轮换、三级 ACL 与项目多文件夹管理、会话全生命周期/Fork 三模式/Undo/队列 LCS 排序/审批 L5 锁、prompts:commit 草稿 CRDT 原子消费与 River 车道投递（固定 body 幂等与对账补偿）、附件断点上传转存与缩略图、Yjs CRDT 房间同步与 Awareness/在线 Presence、增量游标 journal/快照/追赶与 `list_rev` 列表同步、`/api/v1/ws` 多通道 WSS（含 task.watch/stop 等透传）、Markdown/图片/源码预览 ticket 流、supervisor 进程托管、autoHealer 六闸自愈与 hook-relay、管理诊断接口及 `/healthz`、`/readyz`、`/metrics`、`sd_notify`。Release 包按版本持续更新。
 
 ---
 
@@ -42,7 +42,7 @@ curl -fsS http://127.0.0.1:18800/metrics | head   # Prometheus 指标
 curl -fsS http://127.0.0.1:18800/api/v1/gateway/info
 
 # 5. 首次初始化管理员（首次启动且 users 表为空时自动生成一次性 bootstrap token）
-cat ~/.kimimi-gateway/bootstrap_token   # 默认 data_dir 为 ~/.kimi-gateway（见配置）
+cat ~/.kimimi-gateway/bootstrap_token   # config.example.yaml 默认 data_dir 为 ~/.kimimi-gateway
 curl -fsS -X POST http://127.0.0.1:18800/api/v1/auth/bootstrap \
   -H 'Content-Type: application/json' \
   -d '{"token":"<上一步读到的token>","username":"admin","password":"<强密码至少8位>"}'
@@ -135,8 +135,10 @@ Windows 用 PowerShell 或 CMD 执行 `schtasks` 注册当前用户登录自启�
 ```bat
 mkdir "%USERPROFILE%\.local\bin"
 mkdir "%USERPROFILE%\.config\kimimi-gateway"
-copy kimimi-gateway.exe "%USERPROFILE%\.local\bin\kimimi-gateway.exe"
-copy config.example.yaml "%USERPROFILE%\.config\kimimi-gateway\config.yaml"
+tar -xzf kimimi-gateway_<版本>_windows_amd64.tar.gz
+mkdir "%USERPROFILE%\.local\bin" 2>nul
+copy kimimi-gateway\kimimi-gateway.exe "%USERPROFILE%\.local\bin\kimimi-gateway.exe"
+copy kimimi-gateway\config.example.yaml "%USERPROFILE%\.config\kimimi-gateway\config.yaml"
 
 schtasks /Create /TN "kimimi-gateway" /SC ONLOGON /RL LIMITED ^
   /TR "\"%USERPROFILE%\.local\bin\kimimi-gateway.exe\" serve --config \"%USERPROFILE%\.config\kimimi-gateway\config.yaml\"" /F
@@ -238,7 +240,7 @@ readinessProbe:
 5. 验证进程自愈（可选但推荐）：在确认非生产数据环境后 `kill` 一次进程（或触发一次重启），验证 `systemd`/`launchd` 能自动把它拉起并重新通过 `/readyz`。
 
 ### 第 6 步：初始化首个管理员并交给我接入信息
-1. 首次启动若 `users` 表为空，Gateway 会在 `<data_dir>`（配置里的 `server.data_dir`，默认 `~/.kimi-gateway`）生成一次性文件 `bootstrap_token`（权限 0600）。请**在本地用命令读取**该 token 并调用 `POST http://127.0.0.1:18800/api/v1/auth/bootstrap`（body：`{"token":"...","username":"<我建议的用户名>","password":"<随机强密码>"}`）创建首个 admin——**不要把 token 或密码明文打印在聊天回复里**，而是把生成的账号初始密码通过安全方式单独告诉我（或提示我自己查看本地文件设置密码）。成功后 `bootstrap_token` 文件会自动删除，`POST /api/v1/auth/bootstrap` 会返回 404（这是正常的安全设计）。
+1. 首次启动若 `users` 表为空，Gateway 会在 `<data_dir>`（配置里的 `server.data_dir`，`config.example.yaml` 中为 `~/.kimimi-gateway`）生成一次性文件 `bootstrap_token`（权限 0600）。请**在本地用命令读取**该 token 并调用 `POST http://127.0.0.1:18800/api/v1/auth/bootstrap`（body：`{"token":"...","username":"<我建议的用户名>","password":"<随机强密码>"}`）创建首个 admin——**不要把 token 或密码明文打印在聊天回复里**，而是把生成的账号初始密码通过安全方式单独告诉我（或提示我自己查看本地文件设置密码）。成功后 `bootstrap_token` 文件会自动删除，`POST /api/v1/auth/bootstrap` 会返回 404（这是正常的安全设计）。
 2. 测试一次 `POST /api/v1/auth/login` 能拿到 `access_token`（只验证 HTTP 200 与 JSON 结构，不要在日志里回显完整 token）。
 3. 如果需要我手机扫码添加主机，Gateway 支持配置好后告诉我 App 里应填写的 Gateway 地址（局域网 IP:18800 / HTTPS 域名 / SSH 隧道 `127.0.0.1:18800`）。
 4. 最后给我一个**简明总结**：① 自启动服务名称与查看/重启命令；② 三个云原生探针与 `/metrics` 的访问结果；③ `gateway_instance_id`；④ App 里添加 Host 时应填写的地址和登录方式；⑤ 升级和备份数据目录的方法。
@@ -259,6 +261,8 @@ readinessProbe:
 - `server.listen_addr` / `server.data_dir` / `server.trusted_proxies`
 - `database.driver`（默认 `sqlite` 纯 Go 无 CGO；预留 `postgres`）
 - `upstream.base_url`（默认 `http://127.0.0.1:58627`）与 `upstream.ws_shards`
+- `upstream.home_dir`（可选：上游 Kimi home 目录用于定位 `server.token`；留空时依次看 `KIMI_CODE_HOME` 环境变量、`~/.kimi-code`）
+- `auto_recovery.enabled`（默认 `true`）、`auto_recovery.manage_hooks`（默认 **`false`**：默认绝不改写用户 `config.toml`；显式设为 `true` 才会把 `hook-relay` 受管块写入 `<upstream.home_dir>/config.toml` 以启用 Hook 辅助自愈）、`auto_recovery.config_path`（可选覆盖目标配置文件路径）
 - `tenancy.unclaimed_policy`（默认 `admin_only`）
 - `media.max_upload_mb`（默认 200 MiB）
 
@@ -272,4 +276,14 @@ go mod download
 make build && make test && make test-race
 ```
 
-GitHub Actions 自动构建与发包：推送 `main` 自动跑 `CI`；推 tag `v...` 或在 Actions 页面手动运行 `Release`（`workflow_dispatch` 填 `version`）会交叉编译四平台包并发布到 GitHub Releases（附 `SHA256SUMS.txt`）。
+## 五、Gateway CLI 子命令速查
+
+| 子命令 | 用途与示例 |
+| --- | --- |
+| `serve --config <yaml>` | 启动完整网关（`server.listen_addr` 支持 `127.0.0.1:0` 随机端口；启动后把真实监听 URL 写入 `<data_dir>/gateway_endpoint`，内部 Hook 回环地址写入 `<data_dir>/gateway_internal_endpoint`） |
+| `create-admin --config <yaml> --username <u> [--password <p>]` | 在本地数据库创建系统管理员；也可用环境变量 `KIMI_GATEWAY_ADMIN_PASSWORD` 传密码避免命令行暴露；同名 admin 已存在时幂等成功 |
+| `pair --config <yaml> [--url <外部网关URL>] [--ttl 15m]` | 生成一次性配对邀请（输出 JSON：`pair_url`（`kimiapp://invite?url=...&code=...` 格式，可直接给手机 App 导入/扫码）、`code`、`expires_at_ms`） |
+| `hook-relay [--data-dir <dir>]` | 上游 CLI Hook 子进程入口：读取 stdin Hook JSON，带 `X-Kimimi-Hook-Secret` 转发给本机回环内部端点并限时 800ms fail-open 退出 0（不打印密钥） |
+| `version` | 打印网关版本号 |
+
+GitHub Actions 自动构建与发包：推送 `main` 自动跑 `CI`（含纯 Go 测试与静态检查）；推 tag `v...` 或在 Actions 页面手动运行 `Release`（`workflow_dispatch` 填 `version`）会交叉编译五平台包（`linux_amd64`、`linux_arm64`、`darwin_amd64`、`darwin_arm64`、`windows_amd64`，均 `CGO_ENABLED=0` 静态构建为 `.tar.gz`，Windows 包内二进制名为 `kimimi-gateway.exe`）并发布到 GitHub Releases（附 `SHA256SUMS.txt`）。
