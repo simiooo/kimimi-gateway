@@ -2,5 +2,16 @@
   "schemaVersion": 1,
   "project": "kimi-gateway",
   "policy": "Contract-first frozen protocol; builders work in isolated worktrees; only CTO updates this ledger. Status: todo|in_progress|in_review|merging|verified|blocked.",
-  "tasks": []
+  "tasks": [
+    {
+      "id": "GW-C0",
+      "title": "Freeze Gateway OpenAPI + WS schema contract v1",
+      "branch": "feat/protocol-v1",
+      "worktree": "/mnt/game/kimi-wt/gateway/protocol-v1",
+      "owner": "gw-contract",
+      "model": "StepFun/deepseek-v4.1-flash",
+      "status": "in_progress",
+      "dependsOn": []
+    }
+  ]
 }
