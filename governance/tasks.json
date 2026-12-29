@@ -49,6 +49,43 @@
       "dependsOn": [],
       "commit": "927abbf",
       "mergeStatus": "merged to main"
+    },
+    {
+      "id": "GW-S1",
+      "title": "Bun store, SQL migrations, ACL store adapter, idempotency and River delivery lanes",
+      "branch": "feat/store-jobs",
+      "worktree": "/mnt/game/kimi-wt/gateway/store-jobs",
+      "owner": "gw-store",
+      "model": "StepFun/deepseek-v4.1-flash",
+      "status": "in_progress",
+      "dependsOn": [
+        "GW-C0",
+        "GW-T1"
+      ]
+    },
+    {
+      "id": "GW-A1",
+      "title": "Auth service JWT/Argon2id, bootstrap, invites, refresh rotation and chi handlers",
+      "branch": "feat/auth",
+      "worktree": "/mnt/game/kimi-wt/gateway/auth",
+      "owner": "gw-auth-2",
+      "model": "StepFun/deepseek-v4.1-flash",
+      "status": "in_progress",
+      "dependsOn": [
+        "GW-C0"
+      ]
+    },
+    {
+      "id": "GW-U1",
+      "title": "Upstream kap-server HTTP client, sharded WS pool and downstream subscription registry",
+      "branch": "feat/upstream",
+      "worktree": "/mnt/game/kimi-wt/gateway/upstream",
+      "owner": "gw-upstream",
+      "model": "StepFun/deepseek-v4.1-flash",
+      "status": "in_progress",
+      "dependsOn": [
+        "GW-C0"
+      ]
     }
   ]
 }
