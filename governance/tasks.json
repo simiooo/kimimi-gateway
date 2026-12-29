@@ -45,8 +45,10 @@
       "worktree": "/mnt/game/kimi-wt/gateway/tenancy-acl",
       "owner": "gw-auth",
       "model": "StepFun/deepseek-v4.1-flash",
-      "status": "in_progress",
-      "dependsOn": []
+      "status": "verified",
+      "dependsOn": [],
+      "commit": "927abbf",
+      "mergeStatus": "merged to main"
     }
   ]
 }
