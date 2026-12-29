@@ -1,0 +1,16 @@
+[Unit]
+Description=kimimi-gateway remote collaboration sidecar for Kimi CLI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+Environment=KIMI_GATEWAY_CONFIG=%h/.config/kimimi-gateway/config.yaml
+ExecStart=%h/.local/bin/kimimi-gateway serve
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

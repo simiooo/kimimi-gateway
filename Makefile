@@ -1,5 +1,5 @@
 export PATH := /home/simooo/.local/bin:/home/simooo/.local/node/bin:$(PATH)
-export TMPDIR := /mnt/game/kimi-build/tmp
+export TMPDIR := /tmp
 export GOCACHE := /mnt/game/kimi-build/gocache
 export GOMODCACHE := /mnt/game/kimi-build/gomodcache
 export GOPROXY := https://goproxy.cn,direct
