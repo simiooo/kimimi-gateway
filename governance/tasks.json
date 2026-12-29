@@ -212,7 +212,9 @@
       "branch": "feat/sessions",
       "worktree": "/mnt/game/kimi-wt/gateway/sessions",
       "owner": "agent-538",
-      "status": "in_progress"
+      "status": "verified",
+      "mergeStatus": "merged to main",
+      "commit": "8073035"
     }
   ]
 }
