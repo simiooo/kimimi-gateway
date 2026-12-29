@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
+[ -z "$staged" ] && exit 0
+
+bad_names=$(printf '%s\n' "$staged" | grep -E '(_linux|_windows|_darwin)\.go$' || true)
+if [ -n "$bad_names" ]; then
+  echo "pre-commit: Go filenames must not use GOOS suffixes:" >&2
+  printf '%s\n' "$bad_names" >&2
+  exit 1
+fi
+
+gofiles=$(printf '%s\n' "$staged" | grep '\.go$' || true)
+if [ -n "$gofiles" ]; then
+  unformatted=$(gofmt -l $gofiles || true)
+  if [ -n "$unformatted" ]; then
+    echo "pre-commit: gofmt required on:" >&2
+    printf '%s\n' "$unformatted" >&2
+    exit 1
+  fi
+fi
+exit 0
