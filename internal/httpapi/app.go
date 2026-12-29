@@ -167,6 +167,9 @@ type App struct {
 	httpServer *http.Server
 	httpLn     net.Listener
 
+	previewRootsMu    sync.Mutex
+	previewRootsCache map[string]previewRootsCacheEntry
+
 	closeOnce sync.Once
 }
 
@@ -302,6 +305,7 @@ func NewApp(ctx context.Context, cfg config.Config, opts ...Option) (*App, error
 	if err != nil {
 		return fail(fmt.Errorf("configure supervisor: %w", err))
 	}
+	supCfg.BusyChecker = app.countBusyUpstreamSessions
 	sup, err := supervisor.New(supCfg)
 	if err != nil {
 		return fail(fmt.Errorf("new supervisor: %w", err))
@@ -515,9 +519,10 @@ func NewApp(ctx context.Context, cfg config.Config, opts ...Option) (*App, error
 
 	previewSecret := sha256.Sum256(append([]byte("kimimi-gateway-preview-v1:"), secret...))
 	previewSvc, err := preview.NewService(preview.Config{
-		SecretKey:          previewSecret[:],
-		AllowedParentRoots: cfg.Projects.AllowedParentRoots,
-		Logger:             o.logger,
+		SecretKey:            previewSecret[:],
+		AllowedParentRoots:   cfg.Projects.AllowedParentRoots,
+		ProjectRootsResolver: app.userPreviewRoots,
+		Logger:               o.logger,
 	})
 	if err != nil {
 		return fail(fmt.Errorf("new preview service: %w", err))
@@ -638,7 +643,7 @@ func NewApp(ctx context.Context, cfg config.Config, opts ...Option) (*App, error
 	if err != nil {
 		return fail(err)
 	}
-	app.handler = handler
+	app.handler = app.draftBoundNotifyMiddleware(handler)
 	return app, nil
 }
 
