@@ -1,0 +1,228 @@
+package sessions
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/simiooo/kimimi-gateway/internal/tenancy"
+	"github.com/simiooo/kimimi-gateway/internal/upstream"
+	"github.com/simiooo/kimimi-gateway/protocol"
+)
+
+func TestContextSkillsModelsProxyWhitelist(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.grant("ws1", "alice", tenancy.RoleEditor)
+	env.sessionACL("s1", "ws1", "inherited", nil)
+
+	env.fake.setHandler(func(ctx context.Context, method, path string, body []byte) (*upstream.UpstreamResponse, error) {
+		u, _ := url.Parse(path)
+		switch u.Path {
+		case "/sessions/s1/context/summary":
+			return okResp(map[string]any{"session_id": "s1", "agent_id": "bob", "tokens": map[string]any{"used": 1}}), nil
+		case "/sessions/s1/context/items":
+			return okResp(map[string]any{"items": []any{}, "total": 0}), nil
+		case "/sessions/s1/context/items/item-1":
+			return okResp(map[string]any{"id": "item-1", "parts": []any{}}), nil
+		case "/sessions/s1/skills":
+			return okResp(map[string]any{"skills": []any{}}), nil
+		case "/skills":
+			return okResp(map[string]any{"skills": []any{}}), nil
+		case "/models":
+			return okResp(map[string]any{"items": []any{}}), nil
+		}
+		return okResp(map[string]any{}), nil
+	})
+
+	rec, eb := env.request(http.MethodGet, "/api/v1/sessions/s1/context/summary?agent_id=bob&evil=1", "alice", nil, nil)
+	require.Equalf(t, 200, rec.Code, rec.Body.String())
+	summary := mustDecode[map[string]any](t, eb.Data)
+	require.Equal(t, "s1", summary["session_id"])
+	call := env.fake.find(http.MethodGet, "/sessions/s1/context/summary?agent_id=bob")
+	require.NotNil(t, call)
+
+	rec, _ = env.request(http.MethodGet, "/api/v1/sessions/s1/context/items?agent_id=main&role=user&role=system&offset=1&limit=5&evil=x", "alice", nil, nil)
+	require.Equal(t, 200, rec.Code)
+	var itemsCall *recordedCall
+	for _, c := range env.fake.snapshot() {
+		if strings.HasPrefix(c.Path, "/sessions/s1/context/items?") {
+			cc := c
+			itemsCall = &cc
+		}
+	}
+	require.NotNil(t, itemsCall)
+	q := queryOf(itemsCall.Path)
+	require.Equal(t, "main", q.Get("agent_id"))
+	require.Equal(t, []string{"user", "system"}, q["role"])
+	require.Equal(t, "1", q.Get("offset"))
+	require.Equal(t, "5", q.Get("limit"))
+	require.Empty(t, q.Get("evil"))
+
+	rec, _ = env.request(http.MethodGet, "/api/v1/sessions/s1/context/items/item-1?agent_id=main&evil=1", "alice", nil, nil)
+	require.Equal(t, 200, rec.Code)
+	require.NotNil(t, env.fake.find(http.MethodGet, "/sessions/s1/context/items/item-1?agent_id=main"))
+
+	rec, _ = env.request(http.MethodGet, "/api/v1/sessions/s1/skills", "alice", nil, nil)
+	require.Equal(t, 200, rec.Code)
+	require.NotNil(t, env.fake.find(http.MethodGet, "/sessions/s1/skills"))
+
+	rec, _ = env.request(http.MethodGet, "/api/v1/skills?source=custom&scope=global&project_id=ws1&evil=1", "alice", nil, nil)
+	require.Equal(t, 200, rec.Code)
+	skillsCall := env.fake.find(http.MethodGet, "/skills?project_id=ws1&scope=global&source=custom")
+	require.NotNil(t, skillsCall)
+
+	rec, _ = env.request(http.MethodGet, "/api/v1/models", "alice", nil, nil)
+	require.Equal(t, 200, rec.Code)
+	require.NotNil(t, env.fake.find(http.MethodGet, "/models"))
+
+	// ACL denied session context read.
+	rec, eb = env.request(http.MethodGet, "/api/v1/sessions/s1/context/summary", "dave", nil, nil)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	require.Equal(t, 42010, eb.Code)
+}
+
+func TestExportFallbackAndPreparingRejected(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.grant("ws1", "alice", tenancy.RoleEditor)
+	env.sessionACL("s1", "ws1", "inherited", nil)
+	zipBytes := []byte("PK\x03\x04ZIPDATA")
+	env.fake.setHandler(func(ctx context.Context, method, path string, body []byte) (*upstream.UpstreamResponse, error) {
+		if method == http.MethodPost && path == "/sessions/s1/export" {
+			hdr := http.Header{}
+			hdr.Set("Content-Type", "application/zip")
+			hdr.Set("Content-Disposition", `attachment; filename="kimi-session-s1.zip"`)
+			return &upstream.UpstreamResponse{HTTPStatus: 200, Code: 0, RawBody: zipBytes, Header: hdr}, nil
+		}
+		return okResp(map[string]any{}), nil
+	})
+	rec, _ := env.request(http.MethodGet, "/api/v1/sessions/s1/export", "alice", nil, nil)
+	require.Equalf(t, 200, rec.Code, rec.Body.String())
+	require.Equal(t, "application/zip", rec.Header().Get("Content-Type"))
+	require.Equal(t, `attachment; filename="kimi-session-s1.zip"`, rec.Header().Get("Content-Disposition"))
+	require.Equal(t, zipBytes, rec.Body.Bytes())
+	require.Equal(t, 1, env.fake.count(http.MethodPost, "/sessions/s1/export"))
+
+	// preparing_fork rejects export with 409.
+	require.NoError(t, env.svc.setPreparingFork(context.Background(), "s1", true, env.svc.nowMs()+60000, env.svc.nowMs()))
+	rec, eb := env.request(http.MethodGet, "/api/v1/sessions/s1/export", "alice", nil, nil)
+	require.Equal(t, http.StatusConflict, rec.Code)
+	require.Equal(t, protocol.CodeMutationLocked, eb.Code)
+	require.Equal(t, "SESSION_PREPARING_FORK", eb.Details["reason"])
+	require.Equal(t, 1, env.fake.count(http.MethodPost, "/sessions/s1/export"))
+	require.NoError(t, env.svc.setPreparingFork(context.Background(), "s1", false, 0, env.svc.nowMs()))
+
+	// archived rejects export with 409.
+	require.NoError(t, env.svc.setArchivedByGateway(context.Background(), "s1", true, env.svc.nowMs()))
+	rec, eb = env.request(http.MethodGet, "/api/v1/sessions/s1/export", "alice", nil, nil)
+	require.Equal(t, http.StatusConflict, rec.Code)
+	require.Equal(t, "SESSION_ARCHIVED", eb.Details["reason"])
+	require.NoError(t, env.svc.setArchivedByGateway(context.Background(), "s1", false, env.svc.nowMs()))
+
+	// Viewer cannot export.
+	rec, eb = env.request(http.MethodGet, "/api/v1/sessions/s1/export", "dave", nil, nil)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+}
+
+func TestExportRawStreamingProxiesTokenAndHeaders(t *testing.T) {
+	var gotAuth, gotMethod, gotPath, gotBody string
+	rawSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		raw, _ := io.ReadAll(r.Body)
+		gotBody = string(raw)
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", `attachment; filename="kimi-session-s1.zip"`)
+		_, _ = w.Write([]byte("STREAMZIP"))
+	}))
+	defer rawSrv.Close()
+
+	env := newTestEnv(t, func(cfg *Config) {
+		cfg.RawExport = &RawUpstream{
+			BaseURL:    rawSrv.URL,
+			HTTPClient: rawSrv.Client(),
+			TokenSource: func(ctx context.Context) (string, error) {
+				return "tok-secret-123", nil
+			},
+		}
+	})
+	env.grant("ws1", "alice", tenancy.RoleEditor)
+	env.sessionACL("s1", "ws1", "inherited", nil)
+
+	rec, _ := env.request(http.MethodGet, "/api/v1/sessions/s1/export", "alice", nil, nil)
+	require.Equalf(t, 200, rec.Code, rec.Body.String())
+	require.Equal(t, "STREAMZIP", rec.Body.String())
+	require.Equal(t, "application/zip", rec.Header().Get("Content-Type"))
+	require.Equal(t, "Bearer tok-secret-123", gotAuth)
+	require.Equal(t, http.MethodPost, gotMethod)
+	require.Equal(t, "/api/v1/sessions/s1/export", gotPath)
+	require.Equal(t, "{}", gotBody)
+	require.NotContains(t, rec.Body.String(), "tok-secret-123")
+}
+
+func TestExportRawStreamingErrorEnvelope(t *testing.T) {
+	rawSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"code":40401,"msg":"session does not exist","request_id":"r1"}`))
+	}))
+	defer rawSrv.Close()
+	env := newTestEnv(t, func(cfg *Config) {
+		cfg.RawExport = &RawUpstream{
+			BaseURL:    rawSrv.URL,
+			HTTPClient: rawSrv.Client(),
+			TokenSource: func(ctx context.Context) (string, error) {
+				return "tok", nil
+			},
+		}
+	})
+	env.grant("ws1", "alice", tenancy.RoleEditor)
+	env.sessionACL("s1", "ws1", "inherited", nil)
+	rec, eb := env.request(http.MethodGet, "/api/v1/sessions/s1/export", "alice", nil, nil)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	require.Equal(t, 40401, eb.Code)
+}
+
+func TestServiceCloseCancelsBackgroundCreate(t *testing.T) {
+	env := newTestEnv(t, func(cfg *Config) {
+		cfg.CreateSyncWait = 50 * time.Millisecond
+	})
+	env.grant("ws1", "alice", tenancy.RoleEditor)
+	started := make(chan struct{}, 1)
+	env.fake.setHandler(func(ctx context.Context, method, path string, body []byte) (*upstream.UpstreamResponse, error) {
+		if method == http.MethodPost && path == "/sessions" {
+			started <- struct{}{}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return okResp(map[string]any{}), nil
+	})
+	rec, eb := env.request(http.MethodPost, "/api/v1/sessions", "alice",
+		map[string]any{"draft_ulid": "draft-close", "workspace_id": "ws1"},
+		map[string]string{"Idempotency-Key": "idem-close"})
+	<-started
+	require.Equal(t, http.StatusAccepted, rec.Code)
+	require.Equal(t, 0, eb.Code)
+	done := make(chan struct{})
+	go func() {
+		env.svc.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Service.Close did not cancel background create goroutine")
+	}
+	// The row remains creating for restart/resume rather than being marked failed.
+	row, ok, err := env.svc.getDraftBindingByDraft(context.Background(), "alice", "draft-close")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, "creating", row.State)
+}
