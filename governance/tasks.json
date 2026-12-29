@@ -57,11 +57,13 @@
       "worktree": "/mnt/game/kimi-wt/gateway/store-jobs",
       "owner": "gw-store",
       "model": "StepFun/deepseek-v4.1-flash",
-      "status": "in_progress",
+      "status": "verified",
       "dependsOn": [
         "GW-C0",
         "GW-T1"
-      ]
+      ],
+      "commit": "5cc818c",
+      "mergeStatus": "merged to main"
     },
     {
       "id": "GW-A1",
