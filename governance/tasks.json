@@ -12,6 +12,39 @@
       "model": "StepFun/deepseek-v4.1-flash",
       "status": "in_progress",
       "dependsOn": []
+    },
+    {
+      "id": "CL-C1",
+      "repo": "kimi-client",
+      "title": "Composer CRDT factory/listener/SourceMap and mention wireCodec",
+      "branch": "feat/protocol-composer",
+      "worktree": "/mnt/game/kimi-wt/client/protocol-composer",
+      "owner": "fl-protocol",
+      "model": "StepFun/deepseek-v4.1-flash",
+      "status": "in_progress",
+      "dependsOn": []
+    },
+    {
+      "id": "CL-C2",
+      "repo": "kimi-client",
+      "title": "drift schema, repositories and watermark-safe compaction",
+      "branch": "feat/core-db",
+      "worktree": "/mnt/game/kimi-wt/client/core-db",
+      "owner": "fl-infra",
+      "model": "StepFun/deepseek-v4.1-flash",
+      "status": "in_progress",
+      "dependsOn": []
+    },
+    {
+      "id": "GW-T1",
+      "repo": "kimi-gateway",
+      "title": "Tenancy ACL resolver and filesystem root whitelist",
+      "branch": "feat/tenancy-acl",
+      "worktree": "/mnt/game/kimi-wt/gateway/tenancy-acl",
+      "owner": "gw-auth",
+      "model": "StepFun/deepseek-v4.1-flash",
+      "status": "in_progress",
+      "dependsOn": []
     }
   ]
 }
