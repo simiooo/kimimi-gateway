@@ -56,3 +56,7 @@
 - 子代理主用 **StepFun 国际版 DeepSeek**：调用 `Agent` 时**省略 `model` 参数**（默认自动绑定 `StepFun/deepseek-v4.1-flash`，推理 high）。
 - 若 StepFun 子代理无法启动或服务报错不可用：新开子代理并显式传 `model: "Alibaba/deepseek-v4.1-flash-1214"`（**阿里 CN DeepSeek V4.1 Flash 1214**）。注意 `resume` 不能更换模型，换模型必须新派实例并在简报中交代前序现场位置。
 - 为防本机内存/编译争用：同一时刻重型 `go test -race ./...` 全量并发控制在 ≤3 组，子代理日常自测只跑定向包 `./internal/<pkg>/...`。
+
+## GitHub Actions 中的软件源例外（用户明确指示）
+- **本机构建机**所有 Go/Dart/npm/Flutter/Docker 依赖拉取继续强制中国镜像（`Makefile`、`/mnt/game/kimi-build/env-*.sh`、`~/.npmrc`、`go env`）。
+- **GitHub Actions workflow 安装依赖不走中国镜像**（runner 在海外，跨境拉中国源极慢），统一用官方源与成熟 setup action 并开启大依赖缓存：Flutter 用 `subosito/flutter-action@v2.24.0`（`cache: true`、`pub-cache: "true"` 缓存 SDK 与 pub 包）、Go 用 `actions/setup-go@v5`（`cache: true`）、Android/Gradle 用 `actions/setup-java@v4` + `gradle/actions/setup-gradle@v4`（Gradle wrapper 与依赖缓存），并配置 `concurrency` 自动取消同分支过期 CI 运行。

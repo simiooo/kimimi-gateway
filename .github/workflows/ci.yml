@@ -7,12 +7,12 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
-
-env:
-  GOPROXY: https://goproxy.cn,direct
-  NPM_CONFIG_REGISTRY: https://registry.npmmirror.com
 
 jobs:
   test:

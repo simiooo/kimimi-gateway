@@ -16,12 +16,12 @@ on:
         type: boolean
         default: true
 
+concurrency:
+  group: release-${{ github.ref_name }}-${{ inputs.version || 'tag' }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
-
-env:
-  GOPROXY: https://goproxy.cn,direct
-  NPM_CONFIG_REGISTRY: https://registry.npmmirror.com
 
 jobs:
   build-and-release:
@@ -101,14 +101,14 @@ jobs:
           - darwin_amd64 / darwin_arm64：macOS
 
           ### 安装（Linux 用户级 systemd 推荐）
-          1. 解压对应架构 tar.gz，将 bin 内的 kimimi-gateway 复制到 ~/.local/bin/kimimi-gateway 并 chmod +x
+          1. 解压对应架构 tar.gz，将包内 kimimi-gateway 复制到 ~/.local/bin/kimimi-gateway 并 chmod +x
           2. 复制 config.example.yaml 到 ~/.config/kimimi-gateway/config.yaml 并按需修改 upstream.base_url
           3. 复制 kimimi-gateway.service 到 ~/.config/systemd/user/kimimi-gateway.service
           4. 执行 systemctl --user daemon-reload && systemctl --user enable --now kimimi-gateway
           5. 如希望退出登录后继续运行：loginctl enable-linger \$USER
 
-          ### 当前交付范围说明
-          本构建为早期阶段包：已实现配置加载、持久化 gateway_instance_id、/healthz、/readyz、/api/v1/gateway/info 与优雅停机；租户 ACL、prompt 投递与上游代理模块正在并行合入中，请勿用于生产业务数据。
+          ### 说明
+          本包由 GitHub Actions 自动测试与交叉编译产出；开发期版本会随功能合入持续发布更新。
 
           SHA256 校验：sha256sum -c SHA256SUMS.txt
           EOF
