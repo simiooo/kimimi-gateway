@@ -21,3 +21,12 @@ Gateway module path 已从 `github.com/simiooo/kimi-gateway` 改为 `github.com/
 ## 5. delivery 投递编排已合入后的接线与 Sweeper 补充
 - `delivery.NewOrchestrator(s.Bun(), delivery.NewUpstreamAdapter(upstreamClient), cfg, opts...)` 实现 `jobs.PromptDeliverer`（传给 `jobs.PromptDeliveryWorker` 的 `Deliverer`）；`collab` 补偿器实现 `delivery.DraftCompensator`（按 reason 追加 CRDT 文本到个人/共享草稿末尾，绝不覆盖），`attachments` 实现 `delivery.AttachmentRefresher`/`AttachmentReuploader`。
 - **20s Staleness Sweeper 兜底项**：① 对长期停留在 `withdraw_requested` 的 outbox 行调用 `Orchestrator.RequestCancel` 重试收敛；② `jobs.PromptDeliveryWorker.NextRetry` 或投递前检查若上游处于 `42901` 冷却（`BanGuard`）则把重试时间延到冷却结束（≥65s）而非 30s 内盲重撞封禁。
+
+## 6. 真实 kap-server 2.11.0 实测协议事实（`KIMI_E2E=1` 已验证）
+- 上游 WebSocket（`/api/v1/ws`）业务帧是**扁平 JSON**：顶层直接是 `type`（如 `item.started` / `item.delta` / `item.ended` / `turn.started` / `agent` / `context` / `queue` / `task.list` / `session`），字段平铺在顶层并附带 `session_id`、`agent_id`、`event_created_at`；`item.delta` 用 `{"type":"item.delta","turn_id":"...","item_id":"...","field":"text","delta":"<文本分片>"}`，**不是**嵌套在 `payload` 里，且单个 `delta` 是字符串分片（判定完整回复需跨帧拼接或看 `item.ended.item`）。
+- 订阅后上游立刻推送全量初始状态帧（`task.list`、`agent`、`context`、`goal`、`todo`、`queue`、`turns` 等）。
+- 上游 `POST /sessions/{sid}:fork` body schema 只有 `{title?, metadata?, turn_index?}`（`session.ts:106`），**无 `mode`/`turn_id`**；Gateway `fork_after`/`fork_to_edit` 必须先查 turns 把 `turn_id` 映射为 `turn_index`（`turn.started.turn` 里含 `turn_number` 字段），并剥离 `mode`/`turn_id`。
+- 上游 `:undo` body 为 `{turn_id: string, agent_id?: string}`，响应 `{removed_turn_ids: []}`（`rest-session.ts:471`）；`:compact` body `{instruction?, prompt_id?}`（`prompt_id` 须匹配 `^[A-Za-z0-9_-]+$` 且 ≤128）；`:cancel` body `{agent_id?, include_background?}`；`:delete` body `{remove_worktree?, delete_branch?}`；`:takeover` body `{mode, request_id}`。
+- 上游队列 `:move` 的 `queueMoveRequestSchema` 为 `before_prompt_id: z.string().min(1).optional()`：**移到队尾必须省略 `before_prompt_id` 字段，传 `""` 会被上游 400 校验拒绝**。
+- 上游 `PUT /sessions/{session_id}/prompts/{prompt_id}` body `content` 是内容块数组 `[{"type":"text","text":"..."}]`，可选 `delivery: "queue"|"steer"`、`skills: [{name,path?,args?}]`。
+- `kimi web` 启动时 stdout 会打印 `Kimi server: http://.../#token=<token>`，`kapharness.Logs()` 已对该片段脱敏；测试拉起 `kimi web` 必须同时设独立 `KIMI_CODE_HOME` 和独立 `HOME`（`internal/testutil/kapharness` 已封装，默认跳过 CI，本地用 `KIMI_E2E=1` 开启）。
