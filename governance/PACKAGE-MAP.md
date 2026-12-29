@@ -17,7 +17,7 @@
 | `internal/locks` | L1–L5 租约锁、字段乐观锁、队列软锁/rev、审批 L5 原子消费 | GW-L1 在途（`internal/locks`） |
 | `internal/delivery` | Prompt 投递编排器：实现 `jobs.PromptDeliverer`，封装 outbox 三检查点、`upstream_prompt_id` 轮换、固定 body 重试、超时对账、41003 预入队重传、草稿失败/撤回/过期 CRDT 补偿与投递通知 | 待分配（目录 `internal/delivery`） |
 | `internal/projects` | 项目列表投影/详情、多文件夹新建/加入/编辑/归档/恢复/注销/认领、成员 ACL、目录浏览代理与 `fs::suggest` 白名单代理、`fs::home` 过滤 | 待分配（`internal/projects`） |
-| `internal/sessions` | 会话列表/详情/创建/改名/元数据/归档/恢复/删除/Pin/侧聊创建与关闭/ACL 管理/markRead、fork 3 模式编排（含 `preparing_fork` 与 `fork_operations` 表） | 待分配（`internal/sessions`，fork 新表可用自身迁移 SQL 文件或 DAO 建表补充需与 CTO 确认迁移编号） |
+| `internal/sessions` | 会话列表/详情/创建/改名/元数据/归档/恢复/删除/Pin/侧聊创建与关闭/ACL 管理/markRead、fork 3 模式编排（含 `preparing_fork` 与 `fork_operations` 表） | GW-SS1 在途（分支 `feat/sessions`） |
 | `internal/interactions` | 审批/问答列表与回复（L5 锁+上游代理+幂等收敛）与广播 | 待分配（`internal/interactions`） |
 | `internal/attachments` | Gateway 附件流式上传/断点 `Upload-Offset`/sha256/单飞合并、River 转存上游 `/files`、过期重传、缩略图 `imaging`、配额与 TTL 清理 | 待分配（`internal/attachments`） |
 | `internal/preview` | 预览路径黑名单（`.env`/私钥/密钥文件等）与路径白名单、PreviewManifest 签发（Office/CAD/PDF 预留返回不支持占位）、HMAC 短期 ticket（5min，绑定 realpath+GET scope）、Range/ETag/304 流式读取与大小/分块限制 | 待分配（`internal/preview`） |
@@ -39,3 +39,6 @@
 - `0005_sessions` → `internal/sessions`（GW-SS1，`fork_operations` / `draft_session_bindings` 等）
 - `0006_sync` → `internal/sync`（GW-SY1，`event_journal` / `list_rev` / 已读游标服务端投影等）
 规则：只允许新增指定编号的 `.up.sql`/`.down.sql` 新文件（成对 `sqlite/` 与 `postgres/`），严禁改 `0001_init.*` 或 `internal/store` 的 Go 代码；迁移测试须验证 `store.RunMigrations` 按编号顺序执行。
+
+## CTO 保留目录（测试与装配）
+- `internal/testutil/fauxllm`、`internal/testutil/kapharness`、`internal/e2e`：CTO/集成工单专用（真实 `kap-server` + 本地 faux LLM 隔离 E2E，严禁写真实用户配置或发外部付费调用）。
