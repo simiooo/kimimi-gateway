@@ -86,10 +86,12 @@
       "worktree": "/mnt/game/kimi-wt/gateway/upstream",
       "owner": "gw-upstream",
       "model": "StepFun/deepseek-v4.1-flash",
-      "status": "in_progress",
+      "status": "verified",
       "dependsOn": [
         "GW-C0"
-      ]
+      ],
+      "commit": "2c967bc",
+      "mergeStatus": "merged to main"
     },
     {
       "id": "GW-C1",
