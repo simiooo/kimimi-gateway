@@ -1,0 +1,112 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+type Config struct {
+	Server     ServerConfig     `yaml:"server"`
+	Database   DatabaseConfig   `yaml:"database"`
+	Upstream   UpstreamConfig   `yaml:"upstream"`
+	Tenancy    TenancyConfig    `yaml:"tenancy"`
+	Projects   ProjectsConfig   `yaml:"projects"`
+	Media      MediaConfig      `yaml:"media"`
+	Auth       AuthConfig       `yaml:"auth"`
+	Supervisor SupervisorConfig `yaml:"supervisor"`
+}
+
+type ServerConfig struct {
+	ListenAddr      string   `yaml:"listen_addr"`
+	DataDir         string   `yaml:"data_dir"`
+	TrustedProxies  []string `yaml:"trusted_proxies"`
+	MaxRequestBytes int64    `yaml:"max_request_bytes"`
+}
+
+type DatabaseConfig struct {
+	Driver       string `yaml:"driver"`
+	DSN          string `yaml:"dsn"`
+	MaxOpenConns int    `yaml:"max_open_conns"`
+	MaxIdleConns int    `yaml:"max_idle_conns"`
+}
+
+type UpstreamConfig struct {
+	BaseURL        string        `yaml:"base_url"`
+	HomeDir        string        `yaml:"home_dir"`
+	RequestTimeout time.Duration `yaml:"request_timeout"`
+	WSShards       int           `yaml:"ws_shards"`
+}
+
+type TenancyConfig struct {
+	UnclaimedPolicy string `yaml:"unclaimed_policy"` // admin_only (default) | open | owner:<user_id>
+}
+
+type ProjectsConfig struct {
+	AllowedParentRoots []string `yaml:"allowed_parent_roots"`
+}
+
+type MediaConfig struct {
+	MaxUploadMB int64 `yaml:"max_upload_mb"`
+}
+
+type AuthConfig struct {
+	AccessTokenTTL    time.Duration `yaml:"access_token_ttl"`
+	RefreshTokenTTL   time.Duration `yaml:"refresh_token_ttl"`
+	SigningSecretFile string        `yaml:"signing_secret_file"`
+}
+
+type SupervisorConfig struct {
+	Mode       string        `yaml:"mode"` // managed | external
+	KimiBinary string        `yaml:"kimi_binary"`
+	Args       []string      `yaml:"args"`
+	ExtraEnv   []string      `yaml:"extra_env"`
+	StopGrace  time.Duration `yaml:"stop_grace"`
+}
+
+func Default() Config {
+	return Config{
+		Server: ServerConfig{
+			ListenAddr:      "127.0.0.1:18800",
+			DataDir:         "~/.kimi-gateway",
+			TrustedProxies:  []string{"127.0.0.1/32"},
+			MaxRequestBytes: 210 << 20,
+		},
+		Database:   DatabaseConfig{Driver: "sqlite", MaxOpenConns: 1, MaxIdleConns: 4},
+		Upstream:   UpstreamConfig{BaseURL: "http://127.0.0.1:58627", RequestTimeout: 30 * time.Second, WSShards: 4},
+		Tenancy:    TenancyConfig{UnclaimedPolicy: "admin_only"},
+		Media:      MediaConfig{MaxUploadMB: 200},
+		Auth:       AuthConfig{AccessTokenTTL: 15 * time.Minute, RefreshTokenTTL: 30 * 24 * time.Hour},
+		Supervisor: SupervisorConfig{Mode: "external", KimiBinary: "kimi", StopGrace: 10 * time.Second},
+	}
+}
+
+func Load(path string) (Config, error) {
+	cfg := Default()
+	if path != "" {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return cfg, err
+		}
+		if err := yaml.Unmarshal(raw, &cfg); err != nil {
+			return cfg, fmt.Errorf("parse config yaml: %w", err)
+		}
+	}
+	return cfg, cfg.Validate()
+}
+
+func (c *Config) Validate() error {
+	if c.Database.Driver != "sqlite" && c.Database.Driver != "postgres" {
+		return fmt.Errorf("unsupported database.driver %q", c.Database.Driver)
+	}
+	if c.Tenancy.UnclaimedPolicy == "" {
+		return errors.New("tenancy.unclaimed_policy must not be empty")
+	}
+	if c.Media.MaxUploadMB <= 0 {
+		return errors.New("media.max_upload_mb must be positive")
+	}
+	return nil
+}
