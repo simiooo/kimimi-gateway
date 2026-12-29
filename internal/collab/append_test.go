@@ -46,7 +46,7 @@ func TestRestoreDraftContentAppendsWithoutOverwriting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotText != "failed prompt text second retry note" {
+	if gotText != "failed prompt text\n\nsecond retry note" {
 		t.Fatalf("unexpected restored text %q", gotText)
 	}
 }

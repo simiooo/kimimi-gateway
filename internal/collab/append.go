@@ -17,7 +17,7 @@ type DraftRestore struct {
 }
 
 // RestoreDraftContent appends text and attachment metadata back into the
-// authoritative draft room (never overwriting existing text), persists the
+// authoritative draft room as new paragraph(s) at the end (never overwriting existing text), persists the
 // delta in one DB tx, and broadcasts it to subscribers. Safe to call on a
 // personal room key such as personal:{userID}:{scopeKey} or shared:{scopeKey}.
 func (m *RoomManager) RestoreDraftContent(ctx context.Context, roomKey string, item DraftRestore) error {
@@ -80,12 +80,12 @@ func (m *RoomManager) RestoreDraftContent(ctx context.Context, roomKey string, i
 		}
 	}
 	textToInsert := item.Text
-	needSpace := textToInsert != "" && room.text.Len() > 0 && !strings.HasSuffix(room.text.ToString(), " ") && !strings.HasSuffix(room.text.ToString(), "\n")
+	needPara := textToInsert != "" && room.text.Len() > 0 && !strings.HasSuffix(room.text.ToString(), "\n\n")
 
 	room.doc.Transact(func(txn *crdt.Transaction) {
 		if textToInsert != "" {
-			if needSpace {
-				room.text.Insert(txn, room.text.Len(), " ", nil)
+			if needPara {
+				room.text.Insert(txn, room.text.Len(), "\n\n", nil)
 			}
 			room.text.Insert(txn, room.text.Len(), textToInsert, nil)
 		}
