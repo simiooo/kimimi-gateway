@@ -36,4 +36,6 @@
 - `0002_join_requests` → `internal/projects`（GW-PJ1）
 - `0003_autorecover` → `internal/autorecover`（GW-AR1）
 - `0004_attachments` → `internal/attachments`（GW-AT1）
+- `0005_sessions` → `internal/sessions`（GW-SS1，`fork_operations` / `draft_session_bindings` 等）
+- `0006_sync` → `internal/sync`（GW-SY1，`event_journal` / `list_rev` / 已读游标服务端投影等）
 规则：只允许新增指定编号的 `.up.sql`/`.down.sql` 新文件（成对 `sqlite/` 与 `postgres/`），严禁改 `0001_init.*` 或 `internal/store` 的 Go 代码；迁移测试须验证 `store.RunMigrations` 按编号顺序执行。

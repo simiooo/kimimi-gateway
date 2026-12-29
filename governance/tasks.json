@@ -183,11 +183,13 @@
       "worktree": "/mnt/game/kimi-wt/gateway/autorecover",
       "owner": "gw-recovery",
       "model": "StepFun/deepseek-v4.1-flash",
-      "status": "in_progress",
+      "status": "verified",
       "dependsOn": [
         "GW-S1",
         "GW-U1"
-      ]
+      ],
+      "mergeStatus": "merged to main",
+      "commit": "93974e5"
     },
     {
       "id": "GW-AT1",
@@ -196,11 +198,13 @@
       "worktree": "/mnt/game/kimi-wt/gateway/attachments",
       "owner": "gw-attachments",
       "model": "StepFun/deepseek-v4.1-flash",
-      "status": "in_progress",
+      "status": "verified",
       "dependsOn": [
         "GW-S1",
         "GW-U1"
-      ]
+      ],
+      "mergeStatus": "merged to main",
+      "commit": "8c66fa4"
     }
   ]
 }

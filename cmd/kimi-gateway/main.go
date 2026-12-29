@@ -24,6 +24,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/simiooo/kimimi-gateway/internal/auth"
+	"github.com/simiooo/kimimi-gateway/internal/autorecover"
 	"github.com/simiooo/kimimi-gateway/internal/config"
 	"github.com/simiooo/kimimi-gateway/internal/store"
 	"github.com/simiooo/kimimi-gateway/internal/supervisor"
@@ -58,8 +59,7 @@ func main() {
 	case "version", "--version":
 		fmt.Println(version.Version)
 	case "hook-relay":
-		fmt.Fprintln(os.Stderr, "hook-relay module mounting pending full autorecover merge")
-		os.Exit(1)
+		os.Exit(autorecover.RunHookRelayCLI(args, os.Stdin, os.Stdout, os.Stderr))
 	case "create-admin", "pair":
 		fmt.Fprintf(os.Stderr, "subcommand %q pending integration workstream\n", sub)
 		os.Exit(1)
