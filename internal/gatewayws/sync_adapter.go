@@ -67,3 +67,8 @@ func (a *syncBridgeAdapter) RemoveClient(clientID string) {
 func (a *syncBridgeAdapter) RevokeSyncAccess(userID, workspaceID, sessionID string) int {
 	return a.engine.RevokeAccess(userID, workspaceID, sessionID)
 }
+
+// IngestUpstreamFrame forwards upstream frames into the sync engine journal.
+func (a *syncBridgeAdapter) IngestUpstreamFrame(sessionID, agentID string, rawFrame []byte) error {
+	return a.engine.IngestUpstreamFrame(sessionID, agentID, rawFrame)
+}
