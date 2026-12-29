@@ -21,7 +21,7 @@ func (s *Service) GetSessionAcl(ctx context.Context, p tenancy.Principal, sessio
 	if sessionID == "" {
 		return nil, invalidInputf("session_id is required")
 	}
-	if _, err := s.authorizeSession(ctx, p, sessionID, canManageSessionACL); err != nil {
+	if _, err := s.authorizeSession(ctx, p, sessionID, func(d tenancy.Decision) bool { return d.CanRead || canManageSessionACL(d) }); err != nil {
 		return nil, err
 	}
 	row, err := s.getSessionACLRow(ctx, sessionID)
@@ -129,7 +129,13 @@ func (s *Service) PutSessionAcl(ctx context.Context, p tenancy.Principal, sessio
 	}
 	outMembers := []SessionAclMember{}
 	if vis == "members" {
-		outMembers = members
+		// Reload from DB so preserved owner rows are reflected accurately in the response.
+		loaded, lerr := s.loadSessionMembers(ctx, sessionID)
+		if lerr == nil && loaded != nil {
+			outMembers = loaded
+		} else {
+			outMembers = members
+		}
 	}
 	return &SessionAcl{
 		SessionID:   sessionID,

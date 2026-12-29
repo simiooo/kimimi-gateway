@@ -77,7 +77,9 @@ func (s *Service) putSessionACL(ctx context.Context, sessionID, workspaceID, mod
 			sessionID, workspaceID, mode, nowMs, nowMs); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM session_members WHERE session_id = ?`, sessionID); err != nil {
+		// Preserve explicit session owner rows so membership replacement never
+		// strips session owners (clients only submit viewer/editor in PUT payloads).
+		if _, err := tx.ExecContext(ctx, `DELETE FROM session_members WHERE session_id = ? AND role <> 'owner'`, sessionID); err != nil {
 			return err
 		}
 		if mode == "members" {

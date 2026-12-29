@@ -41,10 +41,10 @@ func TestSessionACLPermissionsAndHook(t *testing.T) {
 	require.Equal(t, "inherited", acl.Visibility)
 	require.Empty(t, acl.Members)
 
-	// Project editor (not session owner) cannot manage ACL.
+	// Project editor can view ACL read-only (CanRead), but cannot manage ACL via PUT.
 	rec, eb = env.request(http.MethodGet, "/api/v1/sessions/s1/acl", "bob", nil, nil)
-	require.Equal(t, http.StatusForbidden, rec.Code)
-	require.Equal(t, protocol.CodeTenantForbidden, eb.Code)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Zero(t, eb.Code)
 	rec, eb = env.request(http.MethodPut, "/api/v1/sessions/s1/acl", "bob",
 		map[string]any{"visibility": "members", "members": []map[string]any{{"user_id": "bob", "role": "editor"}}})
 	require.Equal(t, http.StatusForbidden, rec.Code)
