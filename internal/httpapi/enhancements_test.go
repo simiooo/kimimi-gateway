@@ -112,6 +112,16 @@ func TestDraftBoundMiddlewarePushesWSEvent(t *testing.T) {
 	}
 	defer ws.CloseNow()
 
+	// websocket.Dial can return to the caller before the server's HTTP handler finishes
+	// h.attach(c) on loaded/race builds; wait until the connection is registered in Hub.
+	regDeadline := time.Now().Add(3 * time.Second)
+	for len(app.hub.ConnectionsSnapshot()) == 0 && time.Now().Before(regDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(app.hub.ConnectionsSnapshot()) == 0 {
+		t.Fatal("hub connection was not registered in time")
+	}
+
 	// Use middleware directly with a deterministic 200 session response to verify envelope delivery.
 	mw := app.draftBoundNotifyMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Ensure downstream can still read request body after middleware peeked it.
