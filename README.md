@@ -1,43 +1,275 @@
 # kimimi-gateway
 
-Kimi CLI 远程协同网关（Go Sidecar）。连接官方 `kimi web`（`kap-server`，只绑 `127.0.0.1`），向移动端/平板端 Flutter 客户端提供多用户三级租户、细粒度锁、Yjs CRDT 共享草稿、持久异步投递队列、会话/项目管理与进程自愈托管。
+Kimi CLI 远程协同网关（Go Sidecar）。它连接运行在宿主机上的官方 `kimi web`（`kap-server`，只绑 `127.0.0.1`），为手机/平板端 `kimimi-client` 提供多用户三级租户、细粒度锁、Yjs CRDT 共享与个人持久草稿、River 持久异步投递队列、会话与多文件夹项目管理、进程自愈托管、云原生探针与自愈恢复。
 
 - GitHub 仓库：`https://github.com/simiooo/kimimi-gateway`
 - Release 下载：`https://github.com/simiooo/kimimi-gateway/releases`
-- 总体设计方案：[`docs/PLAN.md`](docs/PLAN.md)（v1.5）
-- 工程与协作铁律：[`AGENTS.md`](AGENTS.md)
-- 配对客户端仓库：`https://github.com/simiooo/kimimi-client`
+- 配对客户端仓库（APK 下载）：`https://github.com/simiooo/kimimi-client`
+- 总体设计方案：`docs/PLAN.md`（v1.5）｜协作规范：`AGENTS.md`
 
-## 本地构建与测试（统一使用中国源与大盘缓存）
+> 阶段说明：本仓库正在按里程碑并行合入全量功能，Release 包按版本持续更新。当前 `serve` 已实装：进程单实例锁、自动 SQL/River 迁移、认证路由（`/api/v1/auth/*`、`/api/v1/admin/invites`）、`/healthz`、`/readyz`、`/metrics`、`/api/v1/gateway/info` 与 `sd_notify`（`READY=1`、`STOPPING=1` 与 watchdog）。会话/项目/投递/预览等完整业务路由在各版本 Release Notes 中说明开放进度。
+
+---
+
+## 一、30 秒快速接入指南（最短路径跑通）
+
+前置条件：宿主机已安装 Kimi CLI（`kimi`），并能启动 `kimi web`（默认监听 `http://127.0.0.1:58627`）。
+
+```bash
+# 1. 启动官方 kimi web（若已在运行可跳过；只绑本机回环，安全）
+kimi web --port 58627 &
+
+# 2. 从 GitHub Releases 下载对应架构 tar.gz 与 SHA256SUMS.txt 后解压校验
+#    Linux amd64 示例（把 VERSION 换成最新版本号）：
+VERSION=0.1.0-alpha.1
+sha256sum -c SHA256SUMS.txt --ignore-missing   # 先校验 tar.gz 压缩包本身一致
+tar -xzf kimimi-gateway_${VERSION}_linux_amd64.tar.gz
+
+# 3. 安装二进制、配置与自启动服务（用户级 systemd，无需 root）
+mkdir -p ~/.local/bin ~/.config/kimimi-gateway ~/.config/systemd/user
+install -m 0755 kimimi-gateway/kimimi-gateway ~/.local/bin/kimimi-gateway
+cp kimimi-gateway/config.example.yaml ~/.config/kimimi-gateway/config.yaml
+cp kimimi-gateway/kimimi-gateway.service ~/.config/systemd/user/kimimi-gateway.service
+
+systemctl --user daemon-reload
+systemctl --user enable --now kimimi-gateway
+loginctl enable-linger "$USER"   # 退出 SSH 后仍保持运行
+
+# 4. 验证云原生探针与服务信息
+curl -fsS http://127.0.0.1:18800/healthz    # Liveness 存活探针 -> 200
+curl -fsS http://127.0.0.1:18800/readyz     # Readiness 就绪探针（含真实 DB ping 与迁移检查）-> 200
+curl -fsS http://127.0.0.1:18800/metrics | head   # Prometheus 指标
+curl -fsS http://127.0.0.1:18800/api/v1/gateway/info
+
+# 5. 首次初始化管理员（首次启动且 users 表为空时自动生成一次性 bootstrap token）
+cat ~/.kimimi-gateway/bootstrap_token   # 默认 data_dir 为 ~/.kimi-gateway（见配置）
+curl -fsS -X POST http://127.0.0.1:18800/api/v1/auth/bootstrap \
+  -H 'Content-Type: application/json' \
+  -d '{"token":"<上一步读到的token>","username":"admin","password":"<强密码至少8位>"}'
+# bootstrap 成功后 token 文件自动删除，bootstrap 接口永久关闭返回 404
+
+# 6. 登录拿 token 验证
+curl -fsS -X POST http://127.0.0.1:18800/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"<强密码>"}'
+```
+
+然后在手机/平板安装 `kimimi-client`（见客户端仓库 Release），在 App 中添加主机填 Gateway 地址和你的账号即可。
+
+**远程访问安全建议**：Gateway 默认只监听 `127.0.0.1:18800`。手机跨设备访问优先用局域网监听（在防火墙可信网段配置 `listen_addr: "0.0.0.0:18800"`）或 HTTPS 反代（Nginx/Caddy/frp 套 TLS）；临时远程可用 SSH 隧道 `ssh -N -L 18800:127.0.0.1:18800 user@host`。**绝不把上游 `kimi web` 的 58627 端口直接暴露到公网**。
+
+---
+
+## 二、各操作系统安装与自启动服务
+
+我们实现了云原生风格的探针与通知协议，安装自启动服务时可以直接对接：
+
+| 接口 / 机制 | 方法 | 用途与行为 |
+| --- | --- | --- |
+| `GET /healthz` | Liveness 存活探针 | 进程存活即返回 `200 {"status":"ok"}`；用于存活检查/重启判定 |
+| `GET /readyz` | Readiness 就绪探针 | 数据库 `PingContext` 与迁移完成才返回 `200 {"status":"ready"}`；数据库不可达返回 `503` |
+| `GET /metrics` | Prometheus 指标 | 标准文本格式：Go 运行时与进程指标 + `kimimi_gateway_http_requests_total`、`kimimi_gateway_http_request_duration_seconds` |
+| `sd_notify` | systemd 通知 | 监听就绪后发送 `READY=1`；退出前发送 `STOPPING=1`；配置了 `WATCHDOG_USEC`（unit `WatchdogSec=`）时按半周期自动发送 `WATCHDOG=1` 心跳 |
+| 进程自愈 | 退出码与锁 | 数据目录 `flock` 单实例防双开；崩溃由 systemd `Restart=always`、launchd `KeepAlive` 或 Docker `restart` 自动拉起 |
+
+### 2.1 Linux：用户级 `systemd --user`（推荐，非 root）
+
+Release 压缩包内已附带 `kimimi-gateway.service`（使用 `Type=notify` 对接 `sd_notify` + `WatchdogSec=60s` 看门狗 + `Restart=always` 自愈）。默认配置 `data_dir: "~/.kimi-gateway"`：
+
+```bash
+mkdir -p ~/.local/bin ~/.config/kimimi-gateway ~/.config/systemd/user
+install -m 0755 kimimi-gateway/kimimi-gateway ~/.local/bin/kimimi-gateway
+[ -f ~/.config/kimimi-gateway/config.yaml ] || cp config.example.yaml ~/.config/kimimi-gateway/config.yaml
+cp kimimi-gateway.service ~/.config/systemd/user/kimimi-gateway.service
+
+systemctl --user daemon-reload
+systemctl --user enable --now kimimi-gateway
+loginctl enable-linger "$USER"
+
+systemctl --user is-enabled kimimi-gateway   # 期望 enabled
+systemctl --user is-active kimimi-gateway    # 期望 active
+curl -fsS http://127.0.0.1:18800/readyz
+journalctl --user -u kimimi-gateway -f       # 查看日志
+```
+
+升级：先备份 `<data_dir>` 数据库目录 → 替换 `~/.local/bin/kimimi-gateway` → `systemctl --user restart kimimi-gateway`（二进制启动自动执行版本化 SQL 迁移）→ 检查 `/readyz`。
+
+### 2.2 macOS：`launchd` LaunchAgent
+
+```bash
+mkdir -p ~/.local/bin ~/.config/kimimi-gateway ~/Library/LaunchAgents ~/Library/Logs
+install -m 0755 kimimi-gateway ~/.local/bin/kimimi-gateway
+# 写配置 ~/.config/kimimi-gateway/config.yaml 后，生成 plist（把 YOUR_USER 替换为实际用户名或 $HOME 绝对路径）：
+cat > ~/Library/LaunchAgents/com.kimimi.gateway.plist <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.kimimi.gateway</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$HOME/.local/bin/kimimi-gateway</string>
+    <string>serve</string>
+    <string>--config</string>
+    <string>$HOME/.config/kimimi-gateway/config.yaml</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>5</integer>
+  <key>StandardOutPath</key><string>$HOME/Library/Logs/kimimi-gateway.log</string>
+  <key>StandardErrorPath</key><string>$HOME/Library/Logs/kimimi-gateway.err.log</string>
+</dict>
+</plist>
+EOF
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.kimimi.gateway.plist 2>/dev/null || launchctl load -w ~/Library/LaunchAgents/com.kimimi.gateway.plist
+curl -fsS http://127.0.0.1:18800/readyz
+# 重启与卸载：
+# launchctl kickstart -k "gui/$(id -u)/com.kimimi.gateway"
+# launchctl bootout "gui/$(id -u)/com.kimimi.gateway" && rm ~/Library/LaunchAgents/com.kimimi.gateway.plist
+```
+
+### 2.3 Windows：任务计划程序开机自启（无需管理员权限的用户级方案）
+
+Windows 用 PowerShell 或 CMD 执行 `schtasks` 注册当前用户登录自启（二进制已做 `windows/amd64` 交叉编译兼容）：
+
+```bat
+mkdir "%USERPROFILE%\.local\bin"
+mkdir "%USERPROFILE%\.config\kimimi-gateway"
+copy kimimi-gateway.exe "%USERPROFILE%\.local\bin\kimimi-gateway.exe"
+copy config.example.yaml "%USERPROFILE%\.config\kimimi-gateway\config.yaml"
+
+schtasks /Create /TN "kimimi-gateway" /SC ONLOGON /RL LIMITED ^
+  /TR "\"%USERPROFILE%\.local\bin\kimimi-gateway.exe\" serve --config \"%USERPROFILE%\.config\kimimi-gateway\config.yaml\"" /F
+schtasks /Run /TN "kimimi-gateway"
+schtasks /Query /TN "kimimi-gateway" /V /FO LIST
+curl http://127.0.0.1:18800/readyz
+```
+
+停止：`schtasks /End /TN "kimimi-gateway"`；删除自启：`schtasks /Delete /TN "kimimi-gateway" /F`。
+
+### 2.4 Docker / Kubernetes（云原生容器编排）
+
+仓库根目录提供 `Dockerfile`（支持 `--build-arg REGISTRY_MIRROR=docker.m.daocloud.io` 国内镜像前缀覆盖）：
+
+```bash
+docker build -t kimimi-gateway:local .
+docker run -d --name kimimi-gateway --restart=unless-stopped \
+  -p 127.0.0.1:18800:18800 \
+  -v kimimi-gw-data:/data \
+  kimimi-gateway:local serve --config /etc/kimimi-gateway/config.yaml
+```
+
+Kubernetes Deployment 可直接配置探针：
+
+```yaml
+livenessProbe:
+  httpGet: { path: /healthz, port: 18800 }
+  initialDelaySeconds: 3
+  periodSeconds: 15
+readinessProbe:
+  httpGet: { path: /readyz, port: 18800 }
+  periodSeconds: 10
+# 可加 Prometheus annotations：prometheus.io/scrape: "true"、prometheus.io/path: "/metrics"、prometheus.io/port: "18800"
+```
+
+---
+
+## 三、给 Agent 用的安装与接入指南（可直接复制整段交给 AI Agent）
+
+把下面 `markdown` 代码块里的全部内容复制发给你的 AI 编程/运维助手（Claude Code、Codex、Kimi、Cursor 等）即可让它代你完成宿主机安装、自启动服务配置、探针验收与客户端接入准备：
+
+````markdown
+# 任务：帮我安装并接入 kimimi-gateway（Kimi CLI 远程协同网关）
+
+请你在我的宿主机上完成 kimimi-gateway 的安装、自启动服务配置、云原生探针验收，并给我手机/平板 App 接入所需的信息。全程注意安全，不要把任何 token、密码或私钥打印到聊天回复里。
+
+## 已知架构与已实现接口（重要背景）
+- 架构：Flutter App (`kimimi-client`) ↔ `kimimi-gateway`（Go 单静态二进制 Sidecar）↔ 宿主机本机的官方 `kimi web`（`kap-server`，只绑 `127.0.0.1`）。
+- 仓库与 Release：
+  - Gateway：`https://github.com/simiooo/kimimi-gateway`，Releases：`https://github.com/simiooo/kimimi-gateway/releases`
+  - 客户端：`https://github.com/simiooo/kimimi-client`，Releases：`https://github.com/simiooo/kimimi-client/releases`
+- **Gateway 已实现云原生探针与自愈协议**（安装后必须逐项验证，不要跳过）：
+  1. `GET /healthz`：Liveness 存活探针，进程正常返回 HTTP 200；
+  2. `GET /readyz`：Readiness 就绪探针，做真实数据库 Ping 与迁移检查，正常返回 HTTP 200，未就绪返回 503；
+  3. `GET /metrics`：Prometheus 指标接口（含 `go_goroutines` 与 `kimimi_gateway_http_requests_total` 等指标）；
+  4. `sd_notify`：进程支持向 systemd 发送 `READY=1`（就绪通知）、`STOPPING=1`（停机通知）与 `WATCHDOG=1`（看门狗心跳，由 `WatchdogSec` 驱动），因此 Linux 下推荐用 `Type=notify` + `WatchdogSec` + `Restart=always` 实现 systemd 级自动拉起与自愈；
+  5. 数据目录 `flock` 单实例锁：同一数据目录不允许第二个进程重复启动（保护 SQLite 与 CRDT 草稿房间）。
+
+## 执行步骤（请逐项执行并用真实输出验证）
+
+### 第 1 步：环境检查与上游 `kimi web` 就绪确认
+1. 识别当前操作系统与架构：`uname -s`、`uname -m`（Linux amd64/arm64、macOS arm64/amd64、Windows amd64）。
+2. 确认已安装官方 Kimi CLI（`command -v kimi` / `kimi --version`）。若未安装，告诉我如何安装或经我同意后用官方 npm 源安装（不要把 API Key 贴到公开命令里）。
+3. 确认 `kimi web` 在 `127.0.0.1:58627`（或我指定的端口）运行；若未运行，帮我启动它（后台运行并配置对应 OS 自启动，或先启动验证连通）：`kimi web --port 58627`（默认只绑 127.0.0.1 且自动生成持久 `server.token`）。**严禁给 `kimi web` 加 `--host 0.0.0.0` 或暴露到公网**。
+
+### 第 2 步：下载 Release 并校验 SHA256
+1. 用 GitHub CLI `gh release download <tag> --repo simiooo/kimimi-gateway --pattern "kimimi-gateway_<ver>_<os>_<arch>.tar.gz" --pattern SHA256SUMS.txt` 或从 Release 页面 API 获取资产下载（不要用猜测拼错的文件名；先列出 Release assets 确认名字）。
+2. 解压前在下载目录（同时含下载的 `.tar.gz` 与 `SHA256SUMS.txt`）用 `sha256sum -c SHA256SUMS.txt --ignore-missing`（macOS 用 `shasum -a 256 -c`）核对压缩包校验和，校验不通过立即停止并报告，绝不运行未校验的二进制。
+
+### 第 3 步：安装二进制与配置文件
+1. 安装二进制到 `~/.local/bin/kimimi-gateway`（`chmod 0755`）。
+2. 配置目录 `~/.config/kimimi-gateway/`，默认配置 `~/.config/kimimi-gateway/config.yaml` 权限设 `0600`；确认字段：
+   - `server.listen_addr`：默认 `127.0.0.1:18800`（若我需要手机经局域网直连且我明确同意开放局域网，再改为 `0.0.0.0:18800` 并提醒我配防火墙；公网场景必须走 HTTPS 反代或隧道，绝不裸 HTTP 暴露公网）；
+   - `upstream.base_url`：填 `http://127.0.0.1:58627`（与第 1 步 `kimi web` 端口一致）；
+   - `tenancy.unclaimed_policy`：**保持默认 `admin_only`**（防止其他成员看到宿主机上 TUI 创建的私人会话），除非我明确要求单人开放。
+3. 运行 `~/.local/bin/kimimi-gateway version` 确认二进制能正常执行。
+
+### 第 4 步：必须安装对应操作系统的自启动服务（不允许只在终端前台跑着交差）
+根据你探测到的操作系统选择对应原生自启动方式，安装并启动后验证「已启用开机/登录自启」与「当前运行中」两个状态：
+- **Linux（默认用户级 `systemd --user`，不要以 root 运行）**：
+  - 使用 Release 包内附带的 `kimimi-gateway.service`（已配置 `Type=notify`、`Restart=always`、`WatchdogSec=60s`）放到 `~/.config/systemd/user/kimimi-gateway.service`；
+  - 执行 `systemctl --user daemon-reload && systemctl --user enable --now kimimi-gateway`；
+  - 执行 `loginctl enable-linger "$USER"` 使退出 SSH 后进程继续运行；
+  - 用 `systemctl --user is-enabled kimimi-gateway`（须输出 `enabled`）、`systemctl --user is-active kimimi-gateway`（须输出 `active`）验证；若我用的是 rootless 不支持 user bus 的环境，先向我说明再改用显式指定 `User=` 与 `Environment=HOME=` 的系统级 unit。
+- **macOS（`launchd` 用户级 LaunchAgent）**：
+  - 创建 `~/Library/LaunchAgents/com.kimimi.gateway.plist`（`RunAtLoad=true`、`KeepAlive=true`、`ThrottleInterval=5`，`ProgramArguments` 写绝对路径 `<HOME>/.local/bin/kimimi-gateway serve --config <HOME>/.config/kimimi-gateway/config.yaml`，标准输出与错误日志写到 `~/Library/Logs/`）；
+  - 用 `launchctl bootstrap gui/$(id -u) <plist>`（或兼容 `launchctl load -w`）加载；
+  - 用 `launchctl print gui/$(id -u)/com.kimimi.gateway` 验证服务已加载运行。
+- **Windows（任务计划程序当前用户登录自启，无需管理员）**：
+  - 用 `schtasks /Create /TN "kimimi-gateway" /SC ONLOGON /RL LIMITED /TR "\"<exe绝对路径>\" serve --config \"<config绝对路径>\"" /F` 注册；
+  - 执行 `schtasks /Run /TN "kimimi-gateway"` 启动并用 `schtasks /Query /TN "kimimi-gateway"` 验证状态为 Running。
+
+### 第 5 步：云原生探针与指标逐项验收
+服务启动后（用带超时的循环每 1 秒检查最多 30 秒，不要用无意义长 sleep）：
+1. `curl -fsS http://127.0.0.1:18800/healthz` 必须返回 200；
+2. `curl -fsS http://127.0.0.1:18800/readyz` 必须返回 200（若返回 503 查看数据库或数据目录权限日志修复到 200）；
+3. `curl -fsS http://127.0.0.1:18800/metrics` 必须返回 200 且包含 `kimimi_gateway_http_requests_total`；
+4. 记录 `curl -fsS http://127.0.0.1:18800/api/v1/gateway/info` 返回的 `gateway_instance_id`（不要把 token 当 URL 参数传）；
+5. 验证进程自愈（可选但推荐）：在确认非生产数据环境后 `kill` 一次进程（或触发一次重启），验证 `systemd`/`launchd` 能自动把它拉起并重新通过 `/readyz`。
+
+### 第 6 步：初始化首个管理员并交给我接入信息
+1. 首次启动若 `users` 表为空，Gateway 会在 `<data_dir>`（配置里的 `server.data_dir`，默认 `~/.kimi-gateway`）生成一次性文件 `bootstrap_token`（权限 0600）。请**在本地用命令读取**该 token 并调用 `POST http://127.0.0.1:18800/api/v1/auth/bootstrap`（body：`{"token":"...","username":"<我建议的用户名>","password":"<随机强密码>"}`）创建首个 admin——**不要把 token 或密码明文打印在聊天回复里**，而是把生成的账号初始密码通过安全方式单独告诉我（或提示我自己查看本地文件设置密码）。成功后 `bootstrap_token` 文件会自动删除，`POST /api/v1/auth/bootstrap` 会返回 404（这是正常的安全设计）。
+2. 测试一次 `POST /api/v1/auth/login` 能拿到 `access_token`（只验证 HTTP 200 与 JSON 结构，不要在日志里回显完整 token）。
+3. 如果需要我手机扫码添加主机，Gateway 支持配置好后告诉我 App 里应填写的 Gateway 地址（局域网 IP:18800 / HTTPS 域名 / SSH 隧道 `127.0.0.1:18800`）。
+4. 最后给我一个**简明总结**：① 自启动服务名称与查看/重启命令；② 三个云原生探针与 `/metrics` 的访问结果；③ `gateway_instance_id`；④ App 里添加 Host 时应填写的地址和登录方式；⑤ 升级和备份数据目录的方法。
+
+## 安全红线（必须遵守）
+- 不在聊天回复、公开日志、命令行 `ps` 可见参数里泄露 `bootstrap_token`、密码、JWT、`server.token` 或私钥；
+- 绝不修改 `tenancy.unclaimed_policy` 为 `open`（除非我明确要求）；
+- 绝不把官方 `kimi web`（58627）暴露到公网；
+- 不动我机器上已有的其他项目容器、数据库或服务（尤其名字含 `maple-` 的服务或线上环境）；
+- 升级版本时先备份 `<data_dir>` 数据库目录再替换二进制。
+````
+
+---
+
+## 四、配置与本地源码构建
+
+配置参考 `deploy/config.example.yaml`。常用配置键：
+- `server.listen_addr` / `server.data_dir` / `server.trusted_proxies`
+- `database.driver`（默认 `sqlite` 纯 Go 无 CGO；预留 `postgres`）
+- `upstream.base_url`（默认 `http://127.0.0.1:58627`）与 `upstream.ws_shards`
+- `tenancy.unclaimed_policy`（默认 `admin_only`）
+- `media.max_upload_mb`（默认 200 MiB）
+
+本地源码构建与测试：
 
 ```bash
 export PATH=/home/simooo/.local/bin:/home/simooo/.local/node/bin:$PATH
 export GOPROXY=https://goproxy.cn,direct CGO_ENABLED=0 TMPDIR=/tmp
 export GOCACHE=/mnt/game/kimi-build/gocache GOMODCACHE=/mnt/game/kimi-build/gomodcache
 go mod download
-make build        # 输出 bin/kimimi-gateway
-make test         # CGO_ENABLED=0 go test
-make test-race    # CGO_ENABLED=1 go test -race（本机有 gcc）
+make build && make test && make test-race
 ```
 
-## 运行骨架（当前阶段）
-
-```bash
-./bin/kimimi-gateway version
-./bin/kimimi-gateway serve --config deploy/config.example.yaml
-# 默认监听 http://127.0.0.1:18800
-# GET /healthz            -> {"status":"ok",...}
-# GET /readyz             -> {"status":"ready","stage":"bootstrap"}
-# GET /api/v1/gateway/info -> {code:0,data:{gateway_version,gateway_instance_id,...}}
-```
-
-## 通过 GitHub Actions 发包
-
-- 推送到 `main` 自动运行 `.github/workflows/ci.yml`。
-- 推送 tag `v...` 或在 GitHub Actions 页面手动运行 `Release` 工作流（`workflow_dispatch` 填 `version`，如 `0.1.0-alpha.1`）会构建四平台静态包并发布到 GitHub Releases（附 `SHA256SUMS.txt`）。
-
-### systemd 用户级部署（推荐非 root 运行）
-1. 解压对应架构 tar.gz，将 `kimimi-gateway` 放到 `~/.local/bin/kimimi-gateway` 并 `chmod +x`。
-2. `mkdir -p ~/.config/kimimi-gateway`，将 `config.example.yaml` 复制为 `~/.config/kimimi-gateway/config.yaml` 并按需修改。
-3. 将 `kimimi-gateway.service` 放到 `~/.config/systemd/user/kimimi-gateway.service`（若路径非默认，`%h` 指当前用户 HOME）。
-4. `systemctl --user daemon-reload && systemctl --user enable --now kimimi-gateway`；退出登录后仍需运行可执行 `loginctl enable-linger "$USER"`。
+GitHub Actions 自动构建与发包：推送 `main` 自动跑 `CI`；推 tag `v...` 或在 Actions 页面手动运行 `Release`（`workflow_dispatch` 填 `version`）会交叉编译四平台包并发布到 GitHub Releases（附 `SHA256SUMS.txt`）。

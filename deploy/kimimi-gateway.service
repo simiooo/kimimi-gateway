@@ -4,13 +4,16 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
+Type=notify
 WorkingDirectory=%h
 Environment=KIMI_GATEWAY_CONFIG=%h/.config/kimimi-gateway/config.yaml
 ExecStart=%h/.local/bin/kimimi-gateway serve
-Restart=on-failure
+Restart=always
 RestartSec=3
+TimeoutStartSec=60
 TimeoutStopSec=20
+WatchdogSec=60s
+NoNewPrivileges=true
 
 [Install]
 WantedBy=default.target

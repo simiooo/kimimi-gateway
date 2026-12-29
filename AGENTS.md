@@ -60,3 +60,6 @@
 ## GitHub Actions 中的软件源例外（用户明确指示）
 - **本机构建机**所有 Go/Dart/npm/Flutter/Docker 依赖拉取继续强制中国镜像（`Makefile`、`/mnt/game/kimi-build/env-*.sh`、`~/.npmrc`、`go env`）。
 - **GitHub Actions workflow 安装依赖不走中国镜像**（runner 在海外，跨境拉中国源极慢），统一用官方源与成熟 setup action 并开启大依赖缓存：Flutter 用 `subosito/flutter-action@v2.24.0`（`cache: true`、`pub-cache: "true"` 缓存 SDK 与 pub 包）、Go 用 `actions/setup-go@v5`（`cache: true`）、Android/Gradle 用 `actions/setup-java@v4` + `gradle/actions/setup-gradle@v4`（Gradle wrapper 与依赖缓存），并配置 `concurrency` 自动取消同分支过期 CI 运行。
+
+## README 指南同步纪律
+- 两仓 `README.md` 维护安装/使用指南、30 秒快速接入指南与可复制的 Agent 接入 Markdown 代码块指南；发布或合入影响安装/启动/探针/端点的功能时必须同步更新 README，且 README 中承诺的探针（`/healthz`、`/readyz`、`/metrics`）与 `sd_notify` 行为必须真实可用，禁止虚标。

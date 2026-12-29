@@ -1,68 +1,112 @@
 package main
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/simiooo/kimimi-gateway/internal/config"
 )
 
-func TestRunServeHealthzAndGracefulShutdown(t *testing.T) {
+func startTestServe(t *testing.T, cfg config.Config) (baseURL string, cancel context.CancelFunc, done <-chan error) {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("pick free port: %v", err)
 	}
-	addr := ln.Addr().String()
+	cfg.Server.ListenAddr = ln.Addr().String()
 	_ = ln.Close()
 
-	cfg := config.Default()
-	cfg.Server.ListenAddr = addr
-	cfg.Server.DataDir = t.TempDir()
+	ctx, cancelFn := context.WithCancel(context.Background())
+	ch := make(chan error, 1)
+	go func() { ch <- runServe(ctx, cfg) }()
 
 	client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 2 * time.Second}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- runServe(ctx, cfg) }()
-
-	deadline := time.Now().Add(3 * time.Second)
-	healthy := false
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		resp, err := client.Get("http://" + addr + "/healthz")
+		resp, err := client.Get("http://" + cfg.Server.ListenAddr + "/readyz")
 		if err == nil {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				healthy = true
-				break
+				return "http://" + cfg.Server.ListenAddr, cancelFn, ch
 			}
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(30 * time.Millisecond)
 	}
-	if !healthy {
-		t.Fatalf("server did not become healthy on %s", addr)
+	cancelFn()
+	t.Fatalf("server did not become ready on %s", cfg.Server.ListenAddr)
+	return "", nil, nil
+}
+
+func TestServeProbesMetricsAuthAndLock(t *testing.T) {
+	cfg := config.Default()
+	cfg.Server.DataDir = t.TempDir()
+	cfg.Database.MaxOpenConns = 1
+
+	baseURL, cancel, done := startTestServe(t, cfg)
+	client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 3 * time.Second}
+
+	getBody := func(path string) (int, string) {
+		resp, err := client.Get(baseURL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return resp.StatusCode, string(raw)
 	}
 
-	resp, err := client.Get("http://" + addr + "/api/v1/gateway/info")
-	if err != nil {
-		t.Fatalf("gateway/info request failed: %v", err)
+	st, body := getBody("/healthz")
+	if st != http.StatusOK || !strings.Contains(body, `"status":"ok"`) {
+		t.Fatalf("healthz: %d %s", st, body)
 	}
-	raw, err := io.ReadAll(resp.Body)
+	st, body = getBody("/readyz")
+	if st != http.StatusOK || !strings.Contains(body, `"database":"ok"`) {
+		t.Fatalf("readyz: %d %s", st, body)
+	}
+	st, body = getBody("/metrics")
+	if st != http.StatusOK || !strings.Contains(body, "go_goroutines") || !strings.Contains(body, "kimimi_gateway_http_requests_total") {
+		t.Fatalf("metrics missing expected series: %d", st)
+	}
+	st, body = getBody("/api/v1/gateway/info")
+	if st != http.StatusOK || !strings.Contains(body, "gateway_instance_id") {
+		t.Fatalf("gateway/info: %d %s", st, body)
+	}
+	// Verify auth routes are mounted (POST /api/v1/auth/login wrong creds returns 401 envelope not 404)
+	resp, err := client.Post(baseURL+"/api/v1/auth/login", "application/json", bytes.NewBufferString(`{"username":"nobody","password":"wrongpass"}`))
+	if err != nil {
+		t.Fatalf("post login: %v", err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if err != nil {
-		t.Fatalf("read body: %v", err)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 from mounted auth login, got %d body=%s", resp.StatusCode, string(raw))
 	}
-	var body map[string]any
-	if err := json.Unmarshal(raw, &body); err != nil {
-		t.Fatalf("decode json: %v", err)
+
+	// Second serve on same DataDir must fail fast on flock.
+	cfg2 := cfg
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	cfg2.Server.ListenAddr = ln.Addr().String()
+	_ = ln.Close()
+	err = runServe(context.Background(), cfg2)
+	if err == nil || !strings.Contains(err.Error(), "lock") {
+		t.Fatalf("expected second instance on same data dir to fail on flock, got %v", err)
 	}
-	if body["code"].(float64) != 0 {
-		t.Fatalf("expected code 0, got %v", body)
+
+	// Persisted files have 0600 permissions.
+	for _, name := range []string{"jwt_signing_secret", "instance.id", "gateway_internal_endpoint"} {
+		fi, err := os.Stat(filepath.Join(cfg.Server.DataDir, name))
+		if err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("expected 0600 file %s, fi=%v err=%v", name, fi, err)
+		}
 	}
 
 	cancel()
@@ -71,7 +115,7 @@ func TestRunServeHealthzAndGracefulShutdown(t *testing.T) {
 		if err != nil {
 			t.Fatalf("runServe shutdown error: %v", err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("runServe did not shut down within 5s after context cancel")
+	case <-time.After(8 * time.Second):
+		t.Fatal("runServe did not shut down cleanly")
 	}
 }
