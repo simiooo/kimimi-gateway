@@ -168,11 +168,13 @@
       "worktree": "/mnt/game/kimi-wt/gateway/projects",
       "owner": "gw-projects",
       "model": "StepFun/deepseek-v4.1-flash",
-      "status": "in_progress",
+      "status": "verified",
       "dependsOn": [
         "GW-T1",
         "GW-S1"
-      ]
+      ],
+      "commit": "99087c3",
+      "mergeStatus": "merged to main; 0002 migration verified with RunMigrations"
     },
     {
       "id": "GW-AR1",
