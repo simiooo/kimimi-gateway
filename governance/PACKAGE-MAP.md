@@ -17,14 +17,15 @@
 | `internal/locks` | L1–L5 租约锁、字段乐观锁、队列软锁/rev、审批 L5 原子消费 | GW-L1 在途（`internal/locks`） |
 | `internal/delivery` | Prompt 投递编排器：实现 `jobs.PromptDeliverer`，封装 outbox 三检查点、`upstream_prompt_id` 轮换、固定 body 重试、超时对账、41003 预入队重传、草稿失败/撤回/过期 CRDT 补偿与投递通知 | 待分配（目录 `internal/delivery`） |
 | `internal/projects` | 项目列表投影/详情、多文件夹新建/加入/编辑/归档/恢复/注销/认领、成员 ACL、目录浏览代理与 `fs::suggest` 白名单代理、`fs::home` 过滤 | 待分配（`internal/projects`） |
-| `internal/sessions` | 会话列表/详情/创建/改名/元数据/归档/恢复/删除/Pin/侧聊创建与关闭/ACL 管理/markRead、fork 3 模式编排（含 `preparing_fork` 与 `fork_operations` 表） | GW-SS1 在途（分支 `feat/sessions`） |
+| `internal/sessions` | 会话全生命周期/Profile/ACL/Fork/Undo/Queue/上下文导出等 | 已在 main（GW-SS1 已合入） |
+| `internal/prompting` | `prompts:commit` 双 payload_source 编排、`prompts` 全范围停止 `:stop`、outbox 批量撤回、草稿箱列表 `/drafts`、CRDT 草稿补偿器、20s Staleness Sweeper | 已在 main（CTO 实现） |
 | `internal/interactions` | 审批/问答列表与回复（L5 锁+上游代理+幂等收敛）与广播 | 已在 main（CTO 实现，`NewService` + `NewHandler`，广播统一接 `locks.Manager.OnInteractionDecided`） |
 | `internal/attachments` | Gateway 附件流式上传/断点 `Upload-Offset`/sha256/单飞合并、River 转存上游 `/files`、过期重传、缩略图 `imaging`、配额与 TTL 清理 | 待分配（`internal/attachments`） |
 | `internal/preview` | 预览路径黑名单（`.env`/私钥/密钥文件等）与路径白名单、PreviewManifest 签发（Office/CAD/PDF 预留返回不支持占位）、HMAC 短期 ticket（5min，绑定 realpath+GET scope）、Range/ETag/304 流式读取与大小/分块限制 | 待分配（`internal/preview`） |
 | `internal/locks` 见上 |  |  |
 | `internal/autorecover` | autoHealer 六道闸、`recovery_records` PK 抢占（可新增 DAO 表见迁移规则）、B-1 `:continue` 与 B-2 结构化 prompt 恢复、上下文超限 compact→continue 编排、`pending_context_notes` 原子领取与重投上限、`hook-relay` 客户端与受管 `config.toml` 标记块安装/卸载 | 待分配（`internal/autorecover`，也可含 `internal/hooks` 子目录） |
-| `internal/sync` | 会话通道 `event_journal`（局部 `seq`+`epoch`+`cursor`+`head_marker`）、`sub.sync`/catchup/snapshot 组装、`sync.digest` 对账、列表 `list_rev` 增量与 `session_summary.updated` 列表投影（`busy`/审批/未读/项目聚合图标计数） | 待分配（`internal/sync`） |
-| `internal/ws` 或 `internal/gatewayws` | 对手机端 WSS `/api/v1/ws` 服务：JWT/子协议鉴权、连接注册表与心跳 ping/pong、逻辑 channel 信封路由（sync/collab/presence/admin）、同步流与 collab Yjs Sync/Awareness 转发、Presence 在线列表与超时清理、权限撤销强制退订与踢下线、慢客户端背压隔离 | 待分配（`internal/gatewayws`） |
+| `internal/sync` | 会话通道 `event_journal`（局部 `seq`+`epoch`+不透明游标+head_marker）、`sub.sync`/catchup/snapshot/digest、列表 `list_rev` 增量与 `/api/v1/sync/list`、`session_summary.updated` 投影（活动/审批/未读/子 agent 图标计数） | GW-SY1 在途（分支 `feat/sync`，迁移 `0006_sync`） |
+| `internal/ws` 或 `internal/gatewayws` | 对手机端 WSS `/api/v1/ws` 服务 | 已在 main（CTO 实现，`NewHub`/`NewHTTPHandler`/`TaskForwardFromPool`；`SyncBridge` 适配 `internal/sync` 后在总装接线） |
 | `internal/adminapi` | `/admin/*` 全接口 + `/jobs:query`/`jobs/{id}:cancel`/`:retry` + `/outbox/{prompt_id}` | 已在 main（CTO 实现；`Jobs()` 与 `Events()` 供 WS/其他异步任务共享上报 `job.updated` 与治理事件） |
 | `internal/httpapi` 或 `cmd/kimi-gateway` | 根装配与代理白名单兜底：flock→Open→Migrate→River→handlers 挂载→优雅停机、`42212` 默认拒绝代理、`POST /sessions` 与 `:fork`/`:compact` 等 Gateway 接管路由优先级测试 | CTO 装配工单专用 |
 
