@@ -10,7 +10,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/simiooo/kimi-gateway/protocol/gen"
+	"github.com/simiooo/kimimi-gateway/protocol/gen"
 )
 
 func TestOpenAPIContract(t *testing.T) {
