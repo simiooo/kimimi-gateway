@@ -126,8 +126,10 @@
       "worktree": "/mnt/game/kimi-wt/gateway/locks",
       "owner": "gw-locks",
       "model": "StepFun/deepseek-v4.1-flash",
-      "status": "in_progress",
-      "dependsOn": []
+      "status": "verified",
+      "dependsOn": [],
+      "commit": "719511b",
+      "mergeStatus": "merged to main"
     },
     {
       "id": "GW-PV1",
@@ -153,6 +155,19 @@
         "GW-S1",
         "GW-U1",
         "GW-C1"
+      ]
+    },
+    {
+      "id": "GW-PJ1",
+      "title": "Projects multi-folder CRUD/archive/join/ACL/claim/fs-browse whitelist and join requests",
+      "branch": "feat/projects",
+      "worktree": "/mnt/game/kimi-wt/gateway/projects",
+      "owner": "gw-projects",
+      "model": "StepFun/deepseek-v4.1-flash",
+      "status": "in_progress",
+      "dependsOn": [
+        "GW-T1",
+        "GW-S1"
       ]
     }
   ]
