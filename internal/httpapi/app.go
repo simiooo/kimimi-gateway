@@ -60,7 +60,7 @@ const (
 	instanceIDFilename      = "instance.id"
 )
 
-const versionString = version.Version
+var versionString = version.Version
 
 // options collects injectable collaborator overrides for NewApp (primarily used
 // by tests).

@@ -20,8 +20,10 @@ Kimi CLI 远程协同网关（Go Sidecar）。它连接运行在宿主机上的�
 kimi web --port 58627 &
 
 # 2. 从 GitHub Releases 下载对应架构 tar.gz 与 SHA256SUMS.txt 后解压校验
-#    Linux amd64 示例（把 VERSION 换成最新版本号）：
-VERSION=0.1.0-alpha.1
+#    Linux amd64 示例（VERSION 可用最新 Release 版本号，例如 0.2.0-alpha.1）：
+VERSION=0.2.0-alpha.1
+curl -fLO "https://github.com/simiooo/kimimi-gateway/releases/download/v${VERSION}/kimimi-gateway_${VERSION}_linux_amd64.tar.gz"
+curl -fLO "https://github.com/simiooo/kimimi-gateway/releases/download/v${VERSION}/SHA256SUMS.txt"
 sha256sum -c SHA256SUMS.txt --ignore-missing   # 先校验 tar.gz 压缩包本身一致
 tar -xzf kimimi-gateway_${VERSION}_linux_amd64.tar.gz
 
