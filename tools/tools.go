@@ -8,6 +8,7 @@ import (
 	_ "github.com/RussellLuo/timingwheel"
 	_ "github.com/alitto/pond/v2"
 	_ "github.com/coder/websocket"
+	_ "github.com/disintegration/imaging"
 	_ "github.com/go-chi/chi/v5"
 	_ "github.com/gofrs/flock"
 	_ "github.com/golang-jwt/jwt/v5"

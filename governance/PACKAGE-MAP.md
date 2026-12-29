@@ -35,4 +35,5 @@
 ### 已分配迁移编号（并行安全）
 - `0002_join_requests` → `internal/projects`（GW-PJ1）
 - `0003_autorecover` → `internal/autorecover`（GW-AR1）
+- `0004_attachments` → `internal/attachments`（GW-AT1）
 规则：只允许新增指定编号的 `.up.sql`/`.down.sql` 新文件（成对 `sqlite/` 与 `postgres/`），严禁改 `0001_init.*` 或 `internal/store` 的 Go 代码；迁移测试须验证 `store.RunMigrations` 按编号顺序执行。

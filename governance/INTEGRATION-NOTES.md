@@ -17,3 +17,7 @@
 
 ## 4. `GW-T1` 模块路径与旧分支合并
 Gateway module path 已从 `github.com/simiooo/kimi-gateway` 改为 `github.com/simiooo/kimimi-gateway`；合并任何较早 worktree 分支后，若其代码含旧路径 import 统一 sed 替换为 `github.com/simiooo/kimimi-gateway`。
+
+## 5. delivery 投递编排已合入后的接线与 Sweeper 补充
+- `delivery.NewOrchestrator(s.Bun(), delivery.NewUpstreamAdapter(upstreamClient), cfg, opts...)` 实现 `jobs.PromptDeliverer`（传给 `jobs.PromptDeliveryWorker` 的 `Deliverer`）；`collab` 补偿器实现 `delivery.DraftCompensator`（按 reason 追加 CRDT 文本到个人/共享草稿末尾，绝不覆盖），`attachments` 实现 `delivery.AttachmentRefresher`/`AttachmentReuploader`。
+- **20s Staleness Sweeper 兜底项**：① 对长期停留在 `withdraw_requested` 的 outbox 行调用 `Orchestrator.RequestCancel` 重试收敛；② `jobs.PromptDeliveryWorker.NextRetry` 或投递前检查若上游处于 `42901` 冷却（`BanGuard`）则把重试时间延到冷却结束（≥65s）而非 30s 内盲重撞封禁。

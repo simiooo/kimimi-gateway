@@ -152,12 +152,14 @@
       "worktree": "/mnt/game/kimi-wt/gateway/delivery",
       "owner": "gw-delivery",
       "model": "StepFun/deepseek-v4.1-flash",
-      "status": "in_progress",
+      "status": "verified",
       "dependsOn": [
         "GW-S1",
         "GW-U1",
         "GW-C1"
-      ]
+      ],
+      "commit": "4e072fb",
+      "mergeStatus": "merged to main"
     },
     {
       "id": "GW-PJ1",
@@ -178,6 +180,19 @@
       "branch": "feat/autorecover",
       "worktree": "/mnt/game/kimi-wt/gateway/autorecover",
       "owner": "gw-recovery",
+      "model": "StepFun/deepseek-v4.1-flash",
+      "status": "in_progress",
+      "dependsOn": [
+        "GW-S1",
+        "GW-U1"
+      ]
+    },
+    {
+      "id": "GW-AT1",
+      "title": "Attachments upload/resume/idempotency, River upstream /files transfer, thumbnails and expiry reupload",
+      "branch": "feat/attachments",
+      "worktree": "/mnt/game/kimi-wt/gateway/attachments",
+      "owner": "gw-attachments",
       "model": "StepFun/deepseek-v4.1-flash",
       "status": "in_progress",
       "dependsOn": [
