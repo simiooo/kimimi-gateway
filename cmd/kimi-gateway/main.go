@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/simiooo/kimi-gateway/internal/config"
-	"github.com/simiooo/kimi-gateway/internal/version"
+	"github.com/simiooo/kimimi-gateway/internal/config"
+	"github.com/simiooo/kimimi-gateway/internal/version"
 )
 
 func main() {

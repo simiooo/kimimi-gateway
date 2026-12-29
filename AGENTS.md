@@ -1,6 +1,6 @@
 # kimi-gateway 项目协作铁律（Go Sidecar 网关）
 
-本仓库是 Kimi CLI 远程协同网关（Go 单静态二进制），GitHub 远端为 `https://github.com/simiooo/kimi-gateway`（本地工作目录 `/home/simooo/kimimi/gateway`，与 Flutter 客户端仓库 `kimi-client` 完全独立、不共用 git 历史）。
+本仓库是 Kimi CLI 远程协同网关（Go 单静态二进制），GitHub 远端为 `https://github.com/simiooo/kimimi-gateway`（本地工作目录 `/home/simooo/kimimi/gateway`，与 Flutter 客户端仓库 `kimi-client` 完全独立、不共用 git 历史）。
 
 ## 设计与协议单一事实来源
 - 总体方案：本仓 `docs/PLAN.md`（当前 v1.5，主母本在 `/home/simooo/kimimi/docs/PLAN.md`；含 §22.17 StrictMode 第五轮审计结论）。

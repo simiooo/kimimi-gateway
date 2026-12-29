@@ -1,4 +1,4 @@
-module github.com/simiooo/kimi-gateway
+module github.com/simiooo/kimimi-gateway
 
 go 1.27.5
 

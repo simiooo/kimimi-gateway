@@ -9,7 +9,7 @@ export CGO_ENABLED := 0
 .PHONY: build test test-race vet tidy run clean
 
 build:
-	go build -trimpath -o bin/kimi-gateway ./cmd/kimi-gateway
+	go build -trimpath -o bin/kimimi-gateway ./cmd/kimi-gateway
 
 test:
 	go test -count=1 ./...
