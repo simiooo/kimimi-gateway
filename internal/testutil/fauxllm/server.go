@@ -15,10 +15,12 @@ import (
 )
 
 type Server struct {
-	mu         sync.Mutex
-	httpServer *httptest.Server
-	calls      atomic.Int64
-	lastUsers  []string
+	mu           sync.Mutex
+	httpServer   *httptest.Server
+	calls        atomic.Int64
+	lastUsers    []string
+	allUsers     []string
+	lastReqUsers [][]string
 }
 
 func NewServer() *Server {
@@ -41,9 +43,40 @@ func (s *Server) LastUserPrompts() []string {
 	return append([]string(nil), s.lastUsers...)
 }
 
+// AllUserPrompts returns every user message content seen across all chat
+// completion requests so far, in request order. Unlike LastUserPrompts (which
+// only keeps the final user message of each request), this includes earlier
+// conversation history user messages too.
+func (s *Server) AllUserPrompts() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.allUsers...)
+}
+
+// TotalUserMessages returns the total number of user messages seen across all
+// chat completion requests so far.
+func (s *Server) TotalUserMessages() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.allUsers)
+}
+
+// LastRequestUserPrompts returns all user message contents from the most
+// recent chat completion request, in message order.
+func (s *Server) LastRequestUserPrompts() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.lastReqUsers) == 0 {
+		return nil
+	}
+	return append([]string(nil), s.lastReqUsers[len(s.lastReqUsers)-1]...)
+}
+
 func (s *Server) Reset() {
 	s.mu.Lock()
 	s.lastUsers = nil
+	s.allUsers = nil
+	s.lastReqUsers = nil
 	s.mu.Unlock()
 }
 
@@ -106,14 +139,19 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var lastUser string
-	for i := len(req.Msgs) - 1; i >= 0; i-- {
+	reqUsers := make([]string, 0, len(req.Msgs))
+	for i := range req.Msgs {
 		if req.Msgs[i].Role == "user" {
-			lastUser = textContent(req.Msgs[i].Content)
-			break
+			reqUsers = append(reqUsers, textContent(req.Msgs[i].Content))
 		}
+	}
+	if len(reqUsers) > 0 {
+		lastUser = reqUsers[len(reqUsers)-1]
 	}
 	s.mu.Lock()
 	s.lastUsers = append(s.lastUsers, lastUser)
+	s.allUsers = append(s.allUsers, reqUsers...)
+	s.lastReqUsers = append(s.lastReqUsers, reqUsers)
 	s.mu.Unlock()
 
 	lastMsg := req.Msgs[len(req.Msgs)-1]
