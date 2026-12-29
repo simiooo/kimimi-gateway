@@ -100,10 +100,12 @@
       "worktree": "/mnt/game/kimi-wt/gateway/collab-room",
       "owner": "gw-collab",
       "model": "StepFun/deepseek-v4.1-flash",
-      "status": "in_progress",
+      "status": "verified",
       "dependsOn": [
         "GW-S1"
-      ]
+      ],
+      "commit": "8034f7d",
+      "mergeStatus": "merged to main"
     },
     {
       "id": "GW-P1",
