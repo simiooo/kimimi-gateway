@@ -215,6 +215,22 @@
       "status": "verified",
       "mergeStatus": "merged to main",
       "commit": "8073035"
+    },
+    {
+      "id": "GW-SY1",
+      "title": "internal/sync incremental journal, cursor/snapshot/digest and list_rev",
+      "branch": "feat/sync",
+      "status": "verified",
+      "mergeStatus": "merged to main",
+      "commit": "bc2d5c2"
+    },
+    {
+      "id": "GW-ASM1",
+      "title": "Gateway httpapi full assembly, CLI and real kap-server E2E",
+      "branch": "feat/assembly",
+      "status": "verified",
+      "mergeStatus": "merged to main",
+      "commit": "d0d984c"
     }
   ]
 }
