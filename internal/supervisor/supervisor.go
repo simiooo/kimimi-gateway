@@ -690,11 +690,12 @@ func (s *Supervisor) waitChild(p *childProc) {
 	info := buildExitInfo(p, err, expected)
 	s.mu.Unlock()
 
+	// Run OnExit before closing p.done so callers unblocked by Stop()/awaitDone()
+	// observe a completed OnExit callback (p.done is unexported, callbacks cannot
+	// wait on it, and supervisor lifecycle ops use TryLock so they never deadlock).
+	s.safeNotifyExit(info)
 	close(p.done)
 
-	if s.cfg.OnExit != nil {
-		s.cfg.OnExit(info)
-	}
 	if autoRestart {
 		s.scheduleAutoRestart()
 	}
@@ -1334,4 +1335,16 @@ func sanitizeLogLine(line, secret string) string {
 		line = strings.ReplaceAll(line, secret, "[REDACTED]")
 	}
 	return line
+}
+
+func (s *Supervisor) safeNotifyExit(info ExitInfo) {
+	if s.cfg.OnExit == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			s.logger.Error("supervisor: OnExit callback panicked", "panic", r)
+		}
+	}()
+	s.cfg.OnExit(info)
 }
