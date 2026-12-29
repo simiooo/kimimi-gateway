@@ -72,10 +72,12 @@
       "worktree": "/mnt/game/kimi-wt/gateway/auth",
       "owner": "gw-auth-2",
       "model": "StepFun/deepseek-v4.1-flash",
-      "status": "in_progress",
+      "status": "verified",
       "dependsOn": [
         "GW-C0"
-      ]
+      ],
+      "commit": "caad23c",
+      "mergeStatus": "merged to main; cross-package SQL integration test passed"
     },
     {
       "id": "GW-U1",
