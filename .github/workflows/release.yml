@@ -1,0 +1,140 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v, e.g. 0.1.0-alpha.1"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark GitHub Release as pre-release"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  GOPROXY: https://goproxy.cn,direct
+  NPM_CONFIG_REGISTRY: https://registry.npmmirror.com
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: true
+
+      - name: Resolve version and tag
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+            PRERELEASE=false
+          else
+            INPUT_VERSION="${{ inputs.version }}"
+            VERSION="${INPUT_VERSION#v}"
+            TAG="v${VERSION}"
+            PRERELEASE="${{ inputs.prerelease }}"
+          fi
+          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' || {
+            echo "Invalid semver version: $VERSION" >&2; exit 1;
+          }
+          if [[ "$VERSION" == *-* ]]; then PRERELEASE=true; fi
+          {
+            echo "version=$VERSION"
+            echo "tag=$TAG"
+            echo "prerelease=$PRERELEASE"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Run pre-release verification
+        run: |
+          go vet ./...
+          CGO_ENABLED=0 go test -count=1 ./...
+
+      - name: Cross-compile static binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.meta.outputs.version }}"
+          LDFLAGS="-s -w -X github.com/simiooo/kimimi-gateway/internal/version.Version=${VERSION}"
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            pkg="kimimi-gateway_${VERSION}_${os}_${arch}"
+            work="dist/pkg/${pkg}/kimimi-gateway"
+            mkdir -p "$work"
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="$LDFLAGS" -o "$work/kimimi-gateway" ./cmd/kimi-gateway
+            cp deploy/config.example.yaml deploy/kimimi-gateway.service "$work/"
+            cp README.md "$work/README.md"
+            tar -C "dist/pkg/${pkg}" -czf "dist/${pkg}.tar.gz" kimimi-gateway
+          done
+          rm -rf dist/pkg
+          (cd dist && sha256sum kimimi-gateway_*.tar.gz > SHA256SUMS.txt)
+          ls -lh dist/*.tar.gz dist/SHA256SUMS.txt
+
+      - name: Write release notes
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          cat > dist/RELEASE_NOTES.md <<EOF
+          ## kimimi-gateway ${VERSION}
+
+          自动构建的多平台纯静态二进制包（CGO_ENABLED=0，内置纯 Go SQLite）。
+
+          ### 平台包
+          - linux_amd64 / linux_arm64：Linux 服务器与 NAS
+          - darwin_amd64 / darwin_arm64：macOS
+
+          ### 安装（Linux 用户级 systemd 推荐）
+          1. 解压对应架构 tar.gz，将 bin 内的 kimimi-gateway 复制到 ~/.local/bin/kimimi-gateway 并 chmod +x
+          2. 复制 config.example.yaml 到 ~/.config/kimimi-gateway/config.yaml 并按需修改 upstream.base_url
+          3. 复制 kimimi-gateway.service 到 ~/.config/systemd/user/kimimi-gateway.service
+          4. 执行 systemctl --user daemon-reload && systemctl --user enable --now kimimi-gateway
+          5. 如希望退出登录后继续运行：loginctl enable-linger \$USER
+
+          ### 当前交付范围说明
+          本构建为早期阶段包：已实现配置加载、持久化 gateway_instance_id、/healthz、/readyz、/api/v1/gateway/info 与优雅停机；租户 ACL、prompt 投递与上游代理模块正在并行合入中，请勿用于生产业务数据。
+
+          SHA256 校验：sha256sum -c SHA256SUMS.txt
+          EOF
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kimimi-gateway-bundles-${{ steps.meta.outputs.version }}
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=(dist/*.tar.gz dist/SHA256SUMS.txt)
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            args=(release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --notes-file dist/RELEASE_NOTES.md)
+            if [ "$PRERELEASE" = "true" ]; then args+=(--prerelease); fi
+            gh "${args[@]}"
+          fi

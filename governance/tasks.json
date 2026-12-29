@@ -10,8 +10,10 @@
       "worktree": "/mnt/game/kimi-wt/gateway/protocol-v1",
       "owner": "gw-contract",
       "model": "StepFun/deepseek-v4.1-flash",
-      "status": "in_progress",
-      "dependsOn": []
+      "status": "verified",
+      "dependsOn": [],
+      "mergeStatus": "merged to main",
+      "commit": "3c85e80"
     },
     {
       "id": "CL-C1",
