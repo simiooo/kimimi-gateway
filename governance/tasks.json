@@ -138,10 +138,12 @@
       "worktree": "/mnt/game/kimi-wt/gateway/preview",
       "owner": "gw-preview",
       "model": "StepFun/deepseek-v4.1-flash",
-      "status": "in_progress",
+      "status": "verified",
       "dependsOn": [
         "GW-T1"
-      ]
+      ],
+      "commit": "8e5c9f4",
+      "mergeStatus": "merged to main"
     },
     {
       "id": "GW-D1",
@@ -168,6 +170,19 @@
       "dependsOn": [
         "GW-T1",
         "GW-S1"
+      ]
+    },
+    {
+      "id": "GW-AR1",
+      "title": "Auto-recovery six gates, recovery_records PK claim, Hook notes atomic delivery, config.toml managed block and hook-relay",
+      "branch": "feat/autorecover",
+      "worktree": "/mnt/game/kimi-wt/gateway/autorecover",
+      "owner": "gw-recovery",
+      "model": "StepFun/deepseek-v4.1-flash",
+      "status": "in_progress",
+      "dependsOn": [
+        "GW-S1",
+        "GW-U1"
       ]
     }
   ]

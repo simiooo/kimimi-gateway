@@ -31,3 +31,8 @@
 ## SQL 迁移编号规则（防并行分支迁移冲突）
 - 并行工单**不要直接改 `internal/store/migrations/sqlite/0001_init.*` 和 `postgres/0001_init.*`**。
 - 若工单确实需要新增业务表，在自己的包内通过 Bun 查询或自有的轻量建表 SQL 资源初始化（或由 CTO 统一追加编号迁移 `0002_*.sql`、`0003_*.sql`——编号由 CTO 在派单时指定）。为避免运行期裸 `CREATE TABLE` 违反 §19.2 生产显式迁移纪律，**推荐新表需求一律提给 CTO 统一加编号迁移文件**，或派单时给专属迁移号。本包最小依赖现有已建表 + 明确已获分配的迁移号。
+
+### 已分配迁移编号（并行安全）
+- `0002_join_requests` → `internal/projects`（GW-PJ1）
+- `0003_autorecover` → `internal/autorecover`（GW-AR1）
+规则：只允许新增指定编号的 `.up.sql`/`.down.sql` 新文件（成对 `sqlite/` 与 `postgres/`），严禁改 `0001_init.*` 或 `internal/store` 的 Go 代码；迁移测试须验证 `store.RunMigrations` 按编号顺序执行。
