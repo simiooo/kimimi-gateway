@@ -603,19 +603,32 @@ func (o *Orchestrator) settleSubmitted(ctx context.Context, row *store.OutboxPro
 		latest, lerr := store.GetOutbox(ctx, o.db, row.PromptID)
 		if lerr != nil {
 			if errors.Is(lerr, store.ErrOutboxNotFound) {
-				return jobs.PromptDeliverResult{Outcome: jobs.DeliveryOutcomeSubmitted}, nil
+				return jobs.PromptDeliverResult{Outcome: jobs.DeliveryOutcomeWithdrawn}, nil
 			}
 			return jobs.PromptDeliverResult{}, lerr
 		}
-		if latest.DeliveryState == store.OutboxStateSubmitted {
+		switch latest.DeliveryState {
+		case store.OutboxStateSubmitted:
 			return jobs.PromptDeliverResult{Outcome: jobs.DeliveryOutcomeSubmitted}, nil
-		}
-		claimed, err = o.claimSubmitted(ctx, row.PromptID, acceptedAs, o.cfg.NowMs())
-		if err != nil {
-			return jobs.PromptDeliverResult{}, err
-		}
-		if !claimed {
-			return jobs.PromptDeliverResult{Outcome: jobs.DeliveryOutcomeSubmitted}, nil
+		case store.OutboxStateWithdrawn, store.OutboxStateExpiredToDraft:
+			// Lost race to a terminal withdraw/expiry transition. Never overwrite
+			// terminal state with 'submitted'; best-effort abort upstream in case
+			// the late PUT landed after the withdrawer's abort ran.
+			_, _ = o.tryAbort(ctx, latest)
+			outcome := jobs.DeliveryOutcomeWithdrawn
+			if latest.DeliveryState == store.OutboxStateExpiredToDraft {
+				outcome = jobs.DeliveryOutcomeExpiredToDraft
+			}
+			return jobs.PromptDeliverResult{Outcome: outcome}, nil
+		default:
+			// Rare non-terminal state (e.g. moved back to pending): retry CAS once.
+			claimed, err = o.claimSubmitted(ctx, row.PromptID, acceptedAs, o.cfg.NowMs())
+			if err != nil {
+				return jobs.PromptDeliverResult{}, err
+			}
+			if !claimed {
+				return jobs.PromptDeliverResult{Outcome: jobs.DeliveryOutcomeRetry}, nil
+			}
 		}
 	}
 	snap := *row
@@ -910,7 +923,7 @@ func (o *Orchestrator) claimSubmitted(ctx context.Context, promptID, acceptedAs 
 		     accepted_as = CASE WHEN ? <> '' THEN ? ELSE accepted_as END,
 		     last_error_code = NULL,
 		     updated_at_ms = ?
-		 WHERE prompt_id = ? AND delivery_state <> 'submitted'`,
+		 WHERE prompt_id = ? AND delivery_state IN ('pending', 'dispatching', 'withdraw_requested', 'failed')`,
 		acceptedAs, acceptedAs, nowMs, promptID)
 	if err != nil {
 		return false, err
