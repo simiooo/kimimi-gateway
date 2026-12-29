@@ -1,0 +1,6 @@
+package: gen
+generate:
+  models: true
+output: protocol/gen/models.gen.go
+output-options:
+  nullable-type: false
