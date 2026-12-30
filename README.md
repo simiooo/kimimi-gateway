@@ -42,6 +42,8 @@ curl -fsS http://127.0.0.1:18800/healthz    # Liveness 存活探针 -> 200
 curl -fsS http://127.0.0.1:18800/readyz     # Readiness 就绪探针（含真实 DB ping 与迁移检查）-> 200
 curl -fsS http://127.0.0.1:18800/metrics | head   # Prometheus 指标
 curl -fsS http://127.0.0.1:18800/api/v1/gateway/info
+
+> 自 `0.2.0-alpha.7` 起，`/api/v1/gateway/info` 与 `/api/v1/meta` 的 `data` 还会返回 `instance_name`（如 `松风书房·A3F9`）：由实例 ID 哈希确定性生成的自然意象名称，不含主机名、用户名、IP、MAC 等敏感信息，客户端在未自定义名称时会自动用它作为设备默认名。
 curl -fsS http://127.0.0.1:18800/api/v1/auth/bootstrap-status  # 公开接口：{"code":0,"msg":"ok","data":{"needs_bootstrap":true}}
 curl -fsS http://127.0.0.1:18800/connect | head -5   # 公开扫码落地页（无需鉴权，text/html）
 
