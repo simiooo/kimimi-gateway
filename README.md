@@ -20,8 +20,8 @@ Kimi CLI 远程协同网关（Go Sidecar）。它连接运行在宿主机上的�
 kimi web --port 58627 &
 
 # 2. 从 GitHub Releases 下载对应架构 tar.gz 与 SHA256SUMS.txt 后解压校验
-#    Linux amd64 示例（VERSION 可用最新 Release 版本号，例如 0.2.0-alpha.2）：
-VERSION=0.2.0-alpha.2
+#    Linux amd64 示例（VERSION 可用最新 Release 版本号，例如 0.2.0-alpha.6）：
+VERSION=0.2.0-alpha.6
 curl -fLO "https://github.com/simiooo/kimimi-gateway/releases/download/v${VERSION}/kimimi-gateway_${VERSION}_linux_amd64.tar.gz"
 curl -fLO "https://github.com/simiooo/kimimi-gateway/releases/download/v${VERSION}/SHA256SUMS.txt"
 sha256sum -c SHA256SUMS.txt --ignore-missing   # 先校验 tar.gz 压缩包本身一致
@@ -43,13 +43,17 @@ curl -fsS http://127.0.0.1:18800/readyz     # Readiness 就绪探针（含真实
 curl -fsS http://127.0.0.1:18800/metrics | head   # Prometheus 指标
 curl -fsS http://127.0.0.1:18800/api/v1/gateway/info
 curl -fsS http://127.0.0.1:18800/api/v1/auth/bootstrap-status  # 公开接口：{"code":0,"msg":"ok","data":{"needs_bootstrap":true}}
+curl -fsS http://127.0.0.1:18800/connect | head -5   # 公开扫码落地页（无需鉴权，text/html）
 
 # 5. 首次初始化管理员（首次启动且 users 表为空时自动生成一次性初始化码）
 #    serve 启动后 stdout 会打印干净的中文启动信息卡（日常日志都走 stderr）：
-#    - 「初始化码：XXXX-XXXX」8 位短码（不区分大小写，可不带短横线）
-#    - 终端二维码，内容为 kimiapp://bootstrap?url=<网关地址>&token=<初始化码>
-#      手机相机或本 App 扫码可直接进入初始化并自动填好地址与初始化码；
-#      也可手输短码，或读取文件（旧版 64 位长 token 文件仍兼容）：
+#    - 「初始化码：XXXX-XXXX」8 位短码（不区分大小写，可不带短横线）与「扫码链接」明文
+#    - 「全部网络接口（共 N 个）」逐行列出所有网卡地址（含 docker0 等虚拟网卡名），主地址标 (推荐)
+#    - 终端二维码，内容为紧凑 HTTP 落地链接 http://<主地址>/connect#b=<初始化码>
+#      （敏感初始化码放在 URL fragment，不随 HTTP 请求发送、不进访问日志）
+#      手机系统相机扫码会打开 Gateway 的 /connect 落地页，点页面按钮跳转 App 一键填入；
+#      用 kimimi App 内扫码则直接识别并进入初始化页。也可手输短码或读取文件
+#      （旧版 64 位长 token 文件仍兼容）：
 cat ~/.kimimi-gateway/bootstrap_token   # config.example.yaml 默认 data_dir 为 ~/.kimimi-gateway
 curl -fsS -X POST http://127.0.0.1:18800/api/v1/auth/bootstrap \
   -H 'Content-Type: application/json' \
@@ -64,13 +68,17 @@ curl -fsS -X POST http://127.0.0.1:18800/api/v1/auth/login \
 
 # 7. 需要手机/平板通过邀请加入时，生成一次性配对邀请（默认人类可读配对卡 + 终端二维码）
 ~/.local/bin/kimimi-gateway pair --config ~/.config/kimimi-gateway/config.yaml
-# 输出包含手机连接地址、kimiapp://invite?url=...&code=... 完整邀请链接、有效期/次数与终端二维码；
+# 输出包含手机连接地址、kimiapp://invite?url=...&code=... 完整邀请链接（供聊天分享）、
+# 扫码链接 http://<主地址>/connect#i=<邀请码>、有效期/次数与终端二维码；
+# 手机相机扫码打开 /connect 落地页（#i= 邀请码）点按钮跳转 App，App 内扫码直接识别；
 # 脚本需要机读时加 --json（保持 pair_url/code/expires_at_ms 等 JSON 字段不变）
 ```
 
-然后在手机/平板安装 `kimimi-client`（见客户端仓库 Release）：首次启动场景直接扫码或手输初始化码完成管理员初始化；之后用 `pair` 生成的二维码「扫码连接」，或手动添加主机填 Gateway 地址和你的账号即可。
+然后在手机/平板安装 `kimimi-client`（见客户端仓库 Release）：首次启动场景直接扫码或手输 8 位初始化码完成管理员初始化；之后用 `pair` 生成的二维码「扫码连接」，或手动添加主机填 Gateway 地址和你的账号即可。终端二维码与 `pair` 二维码编码的都是 Gateway 上的紧凑 HTTP 落地页 `/connect#b=<初始化码>` / `/connect#i=<邀请码>`：用手机系统相机扫码会打开自包含的中英文页面（不依赖外网资源），页面展示连接地址与初始化码并提供按钮跳转 `kimiapp://bootstrap?...` / `kimiapp://invite?...` 深链；用 kimimi App 内扫码则直接识别。敏感码只存在 URL fragment 中，不会发给服务器。
 
-**监听与远程访问安全建议**：Gateway 默认监听 `0.0.0.0:18800`，供同一局域网内手机直接连接（Gateway 自带账号/JWT 鉴权、登录与 bootstrap 失败冷却限流）。请只在可信局域网使用；公网访问务必走 HTTPS 反代（Nginx/Caddy/frp 套 TLS）或临时 SSH 隧道 `ssh -N -L 18800:127.0.0.1:18800 user@host`，不要在公网裸 HTTP 暴露。只想本机访问时把配置改回 `listen_addr: "127.0.0.1:18800"`。**上游 `kimi web`（58627）始终只绑 `127.0.0.1`，绝不暴露到公网**。
+**启动卡与全部网卡地址**：`serve` 启动卡现在会列出本机所有非回环 IPv4 网卡地址（「全部网络接口」，含 `docker0`/`br-*` 等虚拟网卡并标注网卡名，路由选出的主出口地址排最前并标 `(推荐)`，不做截断）。若看到 `注意：当前仅监听 127.0.0.1，手机连不上` 警告，说明配置里 `server.listen_addr` 被写死为回环地址，此时启动卡不会打印误导性的手机二维码；请把 `listen_addr` 改为 `"0.0.0.0:18800"` 并重启后再扫码。
+
+**监听与远程访问安全建议**：Gateway 默认监听 `0.0.0.0:18800`，供同一局域网内手机直接连接（Gateway 自带账号/JWT 鉴权、登录与 bootstrap 失败冷却限流）。若旧配置写死了 `listen_addr: "127.0.0.1:18800"`，启动卡会醒目提示手机连不上且列出所有网卡地址，改为 `"0.0.0.0:18800"` 重启即可。请只在可信局域网使用；公网访问务必走 HTTPS 反代（Nginx/Caddy/frp 套 TLS）或临时 SSH 隧道 `ssh -N -L 18800:127.0.0.1:18800 user@host`，不要在公网裸 HTTP 暴露。只想本机访问时把配置改回 `listen_addr: "127.0.0.1:18800"`。**上游 `kimi web`（58627）始终只绑 `127.0.0.1`，绝不暴露到公网**。
 
 ---
 
@@ -255,9 +263,9 @@ readinessProbe:
 5. 验证进程自愈（可选但推荐）：在确认非生产数据环境后 `kill` 一次进程（或触发一次重启），验证 `systemd`/`launchd` 能自动把它拉起并重新通过 `/readyz`。
 
 ### 第 6 步：初始化首个管理员并交给我接入信息
-1. 首次启动若 `users` 表为空，`serve` 的 stdout 启动信息卡会打印一次性初始化码（`XXXX-XXXX` 8 位短码，不区分大小写可不带短横线）与终端二维码（内容 `kimiapp://bootstrap?url=<网关地址>&token=<初始化码>`，可用手机相机或 App 扫码自动填入），同时 `<data_dir>`（`config.example.yaml` 默认 `~/.kimimi-gateway`）会保存一次性文件 `bootstrap_token`（权限 0600，内容为同一初始化码；存量旧长 token 文件仍兼容）。日常日志走 stderr（`journalctl --user -u kimimi-gateway -f` 查看）。请先确认 `GET /api/v1/auth/bootstrap-status` 返回 `needs_bootstrap:true`，再**在本地读取初始化码**并调用 `POST http://127.0.0.1:18800/api/v1/auth/bootstrap`（body：`{"token":"<初始化码>","username":"<我建议的用户名>","password":"<随机强密码>"}`）创建首个 admin——**不要把初始化码或密码明文打印在聊天回复里**，而是把生成的账号初始密码通过安全方式单独告诉我（或提示我自己查看本地文件设置密码）。成功后 `bootstrap_token` 文件会自动删除，`POST /api/v1/auth/bootstrap` 返回 404（正常安全设计），`bootstrap-status` 变为 `needs_bootstrap:false`。
+1. 首次启动若 `users` 表为空，`serve` 的 stdout 启动信息卡会打印一次性初始化码（`XXXX-XXXX` 8 位短码，不区分大小写可不带短横线）、扫码链接明文与终端二维码（内容 `http://<网关主地址>/connect#b=<初始化码>`，系统相机扫码打开 `/connect` 落地页点按钮跳转 App，App 内扫码直接识别），并列出全部网络接口地址（主地址标 `(推荐)`）；若仅监听 `127.0.0.1` 会打印明确警告并跳过二维码。同时 `<data_dir>`（`config.example.yaml` 默认 `~/.kimimi-gateway`）会保存一次性文件 `bootstrap_token`（权限 0600，内容为同一初始化码；存量旧长 token 文件仍兼容）。日常日志走 stderr（`journalctl --user -u kimimi-gateway -f` 查看）。请先确认 `GET /api/v1/auth/bootstrap-status` 返回 `needs_bootstrap:true`，再**在本地读取初始化码**并调用 `POST http://127.0.0.1:18800/api/v1/auth/bootstrap`（body：`{"token":"<初始化码>","username":"<我建议的用户名>","password":"<随机强密码>"}`）创建首个 admin——**不要把初始化码或密码明文打印在聊天回复里**，而是把生成的账号初始密码通过安全方式单独告诉我（或提示我自己查看本地文件设置密码）。成功后 `bootstrap_token` 文件会自动删除，`POST /api/v1/auth/bootstrap` 返回 404（正常安全设计），`bootstrap-status` 变为 `needs_bootstrap:false`。
 2. 测试一次 `POST /api/v1/auth/login` 能拿到 `access_token`（只验证 HTTP 200 与 JSON 结构，不要在日志里回显完整 token）。
-3. 如果我需要手机扫码加入：首次初始化时直接扫启动卡上的初始化二维码即可；已初始化后运行 `kimimi-gateway pair --config ~/.config/kimimi-gateway/config.yaml` 生成一次性配对邀请（默认输出人类可读中文配对卡 + 终端二维码，含手机连接地址、`kimiapp://invite?url=...&code=...` 邀请链接、有效期与可用次数；未传 `--url` 时会按配置 `listen_addr` 自动解析主可达局域网地址，若只监听回环会提示改 `0.0.0.0:18800`）。**如果你的脚本要解析 `pair` 输出 JSON，必须加 `--json`**（保持 `pair_url`/`code`/`expires_at_ms` 等机读字段）；并告诉我 App 里应填写的 Gateway 地址（局域网 IP:18800 / HTTPS 域名 / SSH 隧道 `127.0.0.1:18800`）。
+3. 如果我需要手机扫码加入：首次初始化时直接扫启动卡上的初始化二维码即可（或打开 `http://<网关主地址>:18800/connect` 手动输入 8 位初始化码）；已初始化后运行 `kimimi-gateway pair --config ~/.config/kimimi-gateway/config.yaml` 生成一次性配对邀请（默认输出人类可读中文配对卡 + 终端二维码，含手机连接地址、`kimiapp://invite?url=...&code=...` 邀请链接、`http://<主地址>/connect#i=<邀请码>` 扫码链接、有效期与可用次数；未传 `--url` 时会按配置 `listen_addr` 自动解析主可达局域网地址，若只监听回环会提示改 `0.0.0.0:18800`）。**如果你的脚本要解析 `pair` 输出 JSON，必须加 `--json`**（保持 `pair_url`/`code`/`expires_at_ms` 等机读字段）；并告诉我 App 里应填写的 Gateway 地址（局域网 IP:18800 / HTTPS 域名 / SSH 隧道 `127.0.0.1:18800`）。
 4. 最后给我一个**简明总结**：① 自启动服务名称与查看/重启命令；② 三个云原生探针、`/metrics` 与 `/api/v1/auth/bootstrap-status` 的访问结果；③ `gateway_instance_id`；④ App 里添加 Host 时应填写的地址和登录方式；⑤ 升级和备份数据目录的方法。
 
 ## 安全红线（必须遵守）
@@ -295,9 +303,9 @@ make build && make test && make test-race
 
 | 子命令 | 用途与示例 |
 | --- | --- |
-| `serve --config <yaml>` | 启动完整网关（默认 `listen_addr: 0.0.0.0:18800` 供局域网手机连接，支持 `127.0.0.1:0` 随机端口；stdout 打印干净的中文启动信息卡：手机/LAN 可达地址、探针路径、首次初始化 8 位短码与 `kimiapp://bootstrap?...` 终端二维码；日常日志全部走 stderr。启动后把主可达 URL 写入 `<data_dir>/gateway_endpoint`，内部 Hook 回环地址写入 `<data_dir>/gateway_internal_endpoint`） |
+| `serve --config <yaml>` | 启动完整网关（默认 `listen_addr: 0.0.0.0:18800` 供局域网手机连接，支持 `127.0.0.1:0` 随机端口；stdout 打印干净的中文启动信息卡：手机推荐地址、全部网络接口地址（含虚拟网卡名）、探针路径、首次初始化 8 位短码、`http://<主地址>/connect#b=<初始化码>` 扫码链接与终端二维码；仅监听 `127.0.0.1` 时会醒目警告手机连不上并跳过二维码；日常日志全部走 stderr。启动后把主可达 URL 写入 `<data_dir>/gateway_endpoint`，内部 Hook 回环地址写入 `<data_dir>/gateway_internal_endpoint`） |
 | `create-admin --config <yaml> --username <u> [--password <p>]` | 在本地数据库创建系统管理员；也可用环境变量 `KIMI_GATEWAY_ADMIN_PASSWORD` 传密码避免命令行暴露；同名 admin 已存在时幂等成功 |
-| `pair --config <yaml> [--url <外部网关URL>] [--ttl 15m] [--max-uses 1] [--json]` | 生成一次性配对邀请：默认 stdout 输出人类可读中文配对卡（手机连接地址、`kimiapp://invite?url=...&code=...` 完整邀请链接、有效期与可用次数、终端二维码及扫码提示）；未传 `--url` 时按配置 `listen_addr` 自动解析主可达局域网地址（仅监听回环会提示）。加 `--json` 输出原有机读 JSON（`pair_url`、`code`、`base_url`、`expires_at_ms` 等字段不变） |
+| `pair --config <yaml> [--url <外部网关URL>] [--ttl 15m] [--max-uses 1] [--json]` | 生成一次性配对邀请：默认 stdout 输出人类可读中文配对卡（手机连接地址、`kimiapp://invite?url=...&code=...` 完整邀请链接、`http://<主地址>/connect#i=<邀请码>` 扫码链接、有效期与可用次数、终端二维码及扫码提示）；未传 `--url` 时按配置 `listen_addr` 自动解析主可达局域网地址（仅监听回环会提示）。加 `--json` 输出原有机读 JSON（`pair_url`、`code`、`base_url`、`expires_at_ms` 等字段不变） |
 | `hook-relay [--data-dir <dir>]` | 上游 CLI Hook 子进程入口：读取 stdin Hook JSON，带 `X-Kimimi-Hook-Secret` 转发给本机回环内部端点并限时 800ms fail-open 退出 0（不打印密钥） |
 | `version` | 打印网关版本号 |
 
@@ -306,5 +314,5 @@ GitHub Actions 自动构建与发包：推送 `main` 自动跑 `CI`（含纯 Go 
 
 ### 界面与命令行语言（中英文 i18n）
 - `serve`、`create-admin`、`pair` 支持 `--lang zh` 或 `--lang en` 参数，也可用环境变量 `KIMI_GATEWAY_LANG=zh` 固定；未指定时按 `LC_ALL` → `LC_MESSAGES` → `LANG` 自动识别（`zh` 系中文，其余英文）。
-- 启动信息卡、`pair` 配对卡、`create-admin` 输出、错误前缀与 `--help` 参数说明均提供中英文；二维码与深链内容不受语言影响。
+- 启动信息卡、`pair` 配对卡、`create-admin` 输出、错误前缀与 `--help` 参数说明均提供中英文；二维码内容统一为 HTTP `/connect#b=` / `/connect#i=` 落地链接，`/connect` 页面自身也提供中英文切换与深色模式。
 - 认证接口错误消息支持 `Accept-Language: zh`（客户端会自动按所选语言发送），未带该请求头时保持英文默认消息以兼容 API 调用方。

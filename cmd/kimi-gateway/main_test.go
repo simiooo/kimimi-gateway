@@ -139,13 +139,13 @@ func TestServeProbesMetricsAuthAndLock(t *testing.T) {
 	}
 
 	cardText := card.String()
-	for _, want := range []string{"kimimi-gateway 已启动", "初始化码：", baseURL, "/healthz", "/readyz", "/metrics"} {
+	for _, want := range []string{"kimimi-gateway 已启动", "初始化码：", baseURL, "/healthz", "/readyz", "/metrics", "/connect#b=", "手机连不上"} {
 		if !strings.Contains(cardText, want) {
 			t.Fatalf("startup card missing %q", want)
 		}
 	}
-	if !strings.ContainsAny(cardText, "█▀▄") {
-		t.Fatal("startup card missing terminal QR code")
+	if strings.ContainsAny(cardText, "█▀▄") {
+		t.Fatal("loopback-only startup card must skip the misleading QR code")
 	}
 	if strings.Contains(cardText, "level=INFO") {
 		t.Fatal("startup stdout card must not contain slog log lines")

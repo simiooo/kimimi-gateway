@@ -177,3 +177,93 @@ func TestIsVirtualInterfaceName(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveAdvertisedAddressesAllInterfacesSortedAndUncapped(t *testing.T) {
+	ipnet := func(ip string) net.Addr {
+		return &net.IPNet{IP: net.ParseIP(ip), Mask: net.CIDRMask(24, 32)}
+	}
+	named := func() ([]namedInterfaceAddr, error) {
+		return []namedInterfaceAddr{
+			{Name: "docker0", Addr: ipnet("172.17.0.1")},
+			{Name: "eth0", Addr: ipnet("10.0.0.8")},
+			{Name: "br-abc123", Addr: ipnet("172.18.0.1")},
+			{Name: "wlan0", Addr: ipnet("192.168.31.47")},
+			{Name: "eth1", Addr: ipnet("192.168.0.5")},
+			{Name: "virbr0", Addr: ipnet("192.168.122.1")},
+			{Name: "lo", Addr: ipnet("127.0.0.1")},
+			{Name: "eth2", Addr: ipnet("169.254.1.2")},
+			{Name: "meta", Addr: ipnet("198.18.0.1")},
+		}, nil
+	}
+	list := func() ([]net.Addr, error) {
+		return []net.Addr{ipnet("10.0.0.8"), ipnet("192.168.31.47"), ipnet("192.168.0.5")}, nil
+	}
+	got := resolveAdvertisedAddressesWithSources("0.0.0.0:18800", list, named, func() net.IP {
+		return net.ParseIP("192.168.31.47").To4()
+	})
+	if got.PrimaryURL != "http://192.168.31.47:18800" {
+		t.Fatalf("primary = %q", got.PrimaryURL)
+	}
+	if len(got.InterfaceURLs) != 6 {
+		t.Fatalf("interface URLs = %+v, want 6 uncapped entries", got.InterfaceURLs)
+	}
+	if got.InterfaceURLs[0].Name != "wlan0" || got.InterfaceURLs[0].URL != got.PrimaryURL || got.InterfaceURLs[0].IsVirtual {
+		t.Fatalf("first interface = %+v, want primary wlan0", got.InterfaceURLs[0])
+	}
+	seenVirtual := false
+	names := map[string]bool{}
+	for _, info := range got.InterfaceURLs {
+		names[info.Name] = true
+		if info.URL == "" || strings.HasPrefix(info.URL, "http://127.") || strings.Contains(info.URL, "169.254") || strings.Contains(info.URL, "198.18") {
+			t.Fatalf("unexpected filtered entry: %+v", info)
+		}
+		if info.IsVirtual {
+			seenVirtual = true
+		} else if seenVirtual {
+			t.Fatalf("physical interface %+v sorted after virtual entries", info)
+		}
+	}
+	for _, want := range []string{"wlan0", "eth0", "eth1", "docker0", "br-abc123", "virbr0"} {
+		if !names[want] {
+			t.Fatalf("missing interface %q in %+v", want, got.InterfaceURLs)
+		}
+	}
+	if !got.InterfaceURLs[3].IsVirtual || !got.InterfaceURLs[5].IsVirtual {
+		t.Fatalf("expected virtual entries after physical ones: %+v", got.InterfaceURLs)
+	}
+	if len(got.LANURLs) != 3 {
+		t.Fatalf("LANURLs = %v, want 3 physical entries preserved", got.LANURLs)
+	}
+}
+
+func TestResolveAdvertisedAddressesLoopbackOnlyListsAllInterfaces(t *testing.T) {
+	unused := func() ([]net.Addr, error) {
+		t.Fatal("legacy lister must not be called for loopback binds")
+		return nil, nil
+	}
+	named := func() ([]namedInterfaceAddr, error) {
+		return []namedInterfaceAddr{
+			{Name: "docker0", Addr: &net.IPNet{IP: net.ParseIP("172.17.0.1"), Mask: net.CIDRMask(16, 32)}},
+			{Name: "eth0", Addr: &net.IPNet{IP: net.ParseIP("192.168.31.47"), Mask: net.CIDRMask(24, 32)}},
+			{Name: "lo", Addr: &net.IPNet{IP: net.ParseIP("127.0.0.1"), Mask: net.CIDRMask(8, 32)}},
+		}, nil
+	}
+	got := resolveAdvertisedAddressesWithSources("127.0.0.1:18800", unused, named, nil)
+	if !got.LoopbackOnly {
+		t.Fatal("expected LoopbackOnly=true")
+	}
+	if got.PrimaryURL != "http://127.0.0.1:18800" {
+		t.Fatalf("primary = %q", got.PrimaryURL)
+	}
+	if len(got.InterfaceURLs) != 2 {
+		t.Fatalf("interface URLs = %+v, want 2 non-loopback entries", got.InterfaceURLs)
+	}
+	if got.InterfaceURLs[0].Name != "eth0" || got.InterfaceURLs[1].Name != "docker0" {
+		t.Fatalf("interface order = %+v", got.InterfaceURLs)
+	}
+
+	plain := resolveAdvertisedAddresses("0.0.0.0:18800", func() ([]net.Addr, error) { return nil, nil })
+	if plain.LoopbackOnly {
+		t.Fatal("wildcard bind must not be flagged LoopbackOnly")
+	}
+}
