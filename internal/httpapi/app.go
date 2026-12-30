@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -39,6 +40,7 @@ import (
 	"github.com/simiooo/kimimi-gateway/internal/config"
 	"github.com/simiooo/kimimi-gateway/internal/delivery"
 	"github.com/simiooo/kimimi-gateway/internal/gatewayws"
+	"github.com/simiooo/kimimi-gateway/internal/instancename"
 	"github.com/simiooo/kimimi-gateway/internal/interactions"
 	"github.com/simiooo/kimimi-gateway/internal/jobs"
 	"github.com/simiooo/kimimi-gateway/internal/locks"
@@ -1170,6 +1172,7 @@ func (a *App) buildHandler() (http.Handler, error) {
 			"data": map[string]any{
 				"gateway_version":             version.Version,
 				"gateway_instance_id":         a.instanceID,
+				"instance_name":               instancename.DisplayName(a.instanceID),
 				"sync_protocol_version":       version.SyncProtocolVersion,
 				"min_supported_sync_protocol": 1,
 			},
@@ -1281,13 +1284,14 @@ func (a *App) handleMetaProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(resp.RawBody) > 0 && json.Valid(resp.RawBody) {
+		body := decorateMetaBody(resp.RawBody, a.instanceID)
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		status := resp.HTTPStatus
 		if status == 0 {
 			status = http.StatusOK
 		}
 		w.WriteHeader(status)
-		_, _ = w.Write(resp.RawBody)
+		_, _ = w.Write(body)
 		return
 	}
 	status := resp.HTTPStatus
@@ -1295,6 +1299,25 @@ func (a *App) handleMetaProxy(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusOK
 	}
 	writeEnvelope(w, r, status, resp.Code, resp.Msg, json.RawMessage(resp.Data), nil)
+}
+
+func decorateMetaBody(raw []byte, instanceID string) []byte {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var env map[string]any
+	if err := dec.Decode(&env); err != nil {
+		return raw
+	}
+	data, ok := env["data"].(map[string]any)
+	if !ok {
+		return raw
+	}
+	data["instance_name"] = instancename.DisplayName(instanceID)
+	encoded, err := json.Marshal(env)
+	if err != nil {
+		return raw
+	}
+	return encoded
 }
 
 func resolveUpstreamTokenPath(cfg config.Config) string {
