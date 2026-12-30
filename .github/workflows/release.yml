@@ -24,8 +24,12 @@ permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  verify:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -35,6 +39,7 @@ jobs:
         with:
           go-version: "1.27.5"
           cache: true
+          cache-dependency-path: "**/go.sum"
 
       - name: Resolve version and tag
         id: meta
@@ -66,33 +71,107 @@ jobs:
           go vet ./...
           CGO_ENABLED=0 go test -count=1 ./...
 
-      - name: Cross-compile static binaries
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+          - { goos: darwin, goarch: amd64 }
+          - { goos: darwin, goarch: arm64 }
+          - { goos: windows, goarch: amd64 }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Go (manual target-scoped build cache)
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.5"
+          cache: false
+
+      - name: Resolve Go cache directories
+        id: gocache
+        shell: bash
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Go modules (shared across targets)
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.gocache.outputs.mod }}
+          key: gomod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            gomod-${{ runner.os }}-
+
+      - name: Cache Go build cache for ${{ matrix.goos }}/${{ matrix.goarch }}
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.gocache.outputs.build }}
+          key: go-build-${{ matrix.goos }}-${{ matrix.goarch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            go-build-${{ matrix.goos }}-${{ matrix.goarch }}-
+
+      - name: Cross-compile ${{ matrix.goos }}/${{ matrix.goarch }} static bundle
         shell: bash
         run: |
           set -euo pipefail
-          VERSION="${{ steps.meta.outputs.version }}"
+          VERSION="${{ needs.verify.outputs.version }}"
+          os="${{ matrix.goos }}"
+          arch="${{ matrix.goarch }}"
           LDFLAGS="-s -w -X github.com/simiooo/kimimi-gateway/internal/version.Version=${VERSION}"
-          mkdir -p dist
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
-            os="${target%/*}"
-            arch="${target#*/}"
-            pkg="kimimi-gateway_${VERSION}_${os}_${arch}"
-            work="dist/pkg/${pkg}/kimimi-gateway"
-            mkdir -p "$work"
-            bin_name="kimimi-gateway"
-            if [ "$os" = "windows" ]; then bin_name="kimimi-gateway.exe"; fi
-            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="$LDFLAGS" -o "$work/$bin_name" ./cmd/kimi-gateway
-            cp deploy/config.example.yaml deploy/kimimi-gateway.service "$work/"
-            cp README.md "$work/README.md"
-            tar -C "dist/pkg/${pkg}" -czf "dist/${pkg}.tar.gz" kimimi-gateway
+          pkg="kimimi-gateway_${VERSION}_${os}_${arch}"
+          work="dist/pkg/${pkg}/kimimi-gateway"
+          mkdir -p "$work"
+          bin_name="kimimi-gateway"
+          if [ "$os" = "windows" ]; then bin_name="kimimi-gateway.exe"; fi
+          CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="$LDFLAGS" -o "$work/$bin_name" ./cmd/kimi-gateway
+          cp deploy/config.example.yaml deploy/kimimi-gateway.service "$work/"
+          cp README.md "$work/README.md"
+          tar -C "dist/pkg/${pkg}" -czf "dist/${pkg}.tar.gz" kimimi-gateway
+          ls -lh "dist/${pkg}.tar.gz"
+
+      - name: Upload target bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kimimi-gateway-pkg-${{ matrix.goos }}-${{ matrix.goarch }}-${{ needs.verify.outputs.version }}
+          path: dist/kimimi-gateway_${{ needs.verify.outputs.version }}_${{ matrix.goos }}_${{ matrix.goarch }}.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  release:
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all target tarballs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: kimimi-gateway-pkg-*-${{ needs.verify.outputs.version }}
+          path: dist
+          merge-multiple: true
+
+      - name: Verify bundle set and generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.verify.outputs.version }}"
+          for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            os="${t%/*}"
+            arch="${t#*/}"
+            f="dist/kimimi-gateway_${VERSION}_${os}_${arch}.tar.gz"
+            [ -s "$f" ] || { echo "Missing bundle: $f" >&2; exit 1; }
           done
-          rm -rf dist/pkg
-          (cd dist && sha256sum kimimi-gateway_*.tar.gz > SHA256SUMS.txt)
+          (cd dist && sha256sum kimimi-gateway_*.tar.gz > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
           ls -lh dist/*.tar.gz dist/SHA256SUMS.txt
 
       - name: Write release notes
         run: |
-          VERSION="${{ steps.meta.outputs.version }}"
+          VERSION="${{ needs.verify.outputs.version }}"
           cat > dist/RELEASE_NOTES.md <<EOF
           ## kimimi-gateway ${VERSION}
 
@@ -101,7 +180,7 @@ jobs:
           ### 平台包
           - linux_amd64 / linux_arm64：Linux 服务器与 NAS
           - darwin_amd64 / darwin_arm64：macOS（Intel / Apple Silicon）
-          - windows_amd64：Windows 10/11 x64（解压后用系统自带 tar 或资源管理器解压 tar.gz，包内为 kimimi-gateway.exe）
+          - windows_amd64：Windows 10/11 x64（解压后包内为 kimimi-gateway.exe）
 
           ### 安装（Linux 用户级 systemd 推荐）
           1. 解压对应架构 tar.gz，将包内 kimimi-gateway 复制到 ~/.local/bin/kimimi-gateway 并 chmod +x
@@ -111,25 +190,26 @@ jobs:
           5. 如希望退出登录后继续运行：loginctl enable-linger \$USER
 
           ### 说明
-          本包由 GitHub Actions 自动测试与交叉编译产出；本版本包含完整的网关路由、WSS 多通道同步、CRDT 草稿协同、River 持久投递队列、进程托管与云原生探针。
+          本包由 GitHub Actions 自动测试与交叉编译产出，支持多实例协同、会话同步、文件变动历史与云原生探针。
 
           SHA256 校验：sha256sum -c SHA256SUMS.txt
           EOF
 
-      - name: Upload build artifacts
+      - name: Upload build bundles artifact
         uses: actions/upload-artifact@v4
         with:
-          name: kimimi-gateway-bundles-${{ steps.meta.outputs.version }}
+          name: kimimi-gateway-bundles-${{ needs.verify.outputs.version }}
           path: |
             dist/*.tar.gz
             dist/SHA256SUMS.txt
+          compression-level: 0
           retention-days: 14
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.meta.outputs.tag }}
-          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
         shell: bash
         run: |
           set -euo pipefail

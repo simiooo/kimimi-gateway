@@ -6,7 +6,7 @@ on:
     paths-ignore:
       - 'README.md'
       - 'docs/**'
-      - 'governance/**' 
+      - 'governance/**'
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -29,7 +29,30 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version: "1.27.5"
-          cache: true
+          cache: false
+
+      - name: Resolve Go cache directories
+        id: gocache
+        shell: bash
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Go modules
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.gocache.outputs.mod }}
+          key: gomod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            gomod-${{ runner.os }}-
+
+      - name: Cache non-race Go build cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.gocache.outputs.build }}
+          key: ci-go-build-test-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ci-go-build-test-
 
       - name: Check gofmt
         run: |
@@ -44,10 +67,45 @@ jobs:
       - name: Unit tests (pure Go, CGO_ENABLED=0)
         run: CGO_ENABLED=0 go test -count=1 ./...
 
-      - name: Unit tests with race detector
-        run: CGO_ENABLED=1 go test -race -count=1 ./...
-
       - name: Build static binary
         run: |
           CGO_ENABLED=0 go build -trimpath -o bin/kimimi-gateway ./cmd/kimi-gateway
           ./bin/kimimi-gateway version
+
+  race:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.5"
+          cache: false
+
+      - name: Resolve Go cache directories
+        id: gocache
+        shell: bash
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Go modules
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.gocache.outputs.mod }}
+          key: gomod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            gomod-${{ runner.os }}-
+
+      - name: Cache race Go build cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.gocache.outputs.build }}
+          key: ci-go-build-race-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ci-go-build-race-
+
+      - name: Unit tests with race detector (CGO_ENABLED=1)
+        run: CGO_ENABLED=1 go test -race -count=1 ./...
