@@ -149,7 +149,7 @@ func TestPairHumanReadableCardAndJSONFlag(t *testing.T) {
 		t.Fatalf("create admin: %v", err)
 	}
 	var out, errBuf bytes.Buffer
-	code := runPairCLI(ctx, []string{"--data-dir", dir, "--url", "http://192.168.31.47:18800", "--ttl", "10m", "--max-uses", "2"}, &out, &errBuf)
+	code := runPairCLI(ctx, []string{"--data-dir", dir, "--url", "http://192.168.31.47:18800", "--ttl", "10m", "--max-uses", "2", "--lang", "zh"}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("pair human exit=%d stderr=%s", code, errBuf.String())
 	}
@@ -184,7 +184,7 @@ func TestPairHumanReadableCardAndJSONFlag(t *testing.T) {
 	}
 	out.Reset()
 	errBuf.Reset()
-	code = runPairCLI(ctx, []string{"--config", cfgPath}, &out, &errBuf)
+	code = runPairCLI(ctx, []string{"--config", cfgPath, "--lang", "zh"}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("pair loopback exit=%d stderr=%s", code, errBuf.String())
 	}

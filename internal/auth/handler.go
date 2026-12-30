@@ -237,7 +237,55 @@ func (h *Handler) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	if retryAfterSec > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSec))
 	}
+	msg = localizeAuthMessage(r, msg)
 	writeEnvelope(w, r, status, code, msg, nil, details)
+}
+
+func prefersChineseLanguage(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	raw := strings.ToLower(strings.TrimSpace(r.Header.Get("Accept-Language")))
+	if raw == "" {
+		return false
+	}
+	first := raw
+	if i := strings.IndexByte(first, ','); i >= 0 {
+		first = first[:i]
+	}
+	first = strings.TrimSpace(first)
+	return strings.HasPrefix(first, "zh")
+}
+
+func localizeAuthMessage(r *http.Request, msg string) string {
+	if !prefersChineseLanguage(r) {
+		return msg
+	}
+	if zh, ok := authZhMessages[msg]; ok {
+		return zh
+	}
+	return msg
+}
+
+var authZhMessages = map[string]string{
+	"too many bootstrap attempts":            "初始化尝试次数过多，请稍后再试",
+	"too many login attempts":                "登录尝试次数过多，请稍后再试",
+	"request body too large":                 "请求内容过大",
+	"invalid request body":                   "请求格式不正确",
+	"password must be at least 8 characters": "密码长度至少为 8 位",
+	"invalid request":                        "请求参数不正确",
+	"old password is incorrect":              "原密码不正确",
+	"invalid bootstrap token":                "初始化码不正确或已失效",
+	"invalid username or password":           "用户名或密码不正确",
+	"unauthorized":                           "登录状态已失效，请重新登录",
+	"invalid refresh token":                  "登录凭据已失效，请重新登录",
+	"invite code is invalid":                 "邀请码无效",
+	"invite code has expired":                "邀请码已过期",
+	"invite code has been exhausted":         "邀请码使用次数已满",
+	"username already taken":                 "该用户名已被使用",
+	"bootstrap is closed":                    "管理员已初始化，请直接登录",
+	"route not found":                        "接口不存在",
+	"method not allowed":                     "不支持的请求方法",
 }
 
 func mapAuthError(err error) (status, code int, msg string, details map[string]any, retryAfterSec int) {

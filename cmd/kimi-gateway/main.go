@@ -26,8 +26,10 @@ func main() {
 	args := os.Args[2:]
 	switch sub {
 	case "serve":
+		t := textFor(resolveCLILang(preScanLangArg(args)))
 		fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-		cfgPath := fs.String("config", os.Getenv("KIMI_GATEWAY_CONFIG"), "path to config yaml")
+		cfgPath := fs.String("config", os.Getenv("KIMI_GATEWAY_CONFIG"), t.flagConfigDesc)
+		langFlag := fs.String("lang", "", t.flagLangDesc)
 		if err := fs.Parse(args); err != nil {
 			os.Exit(2)
 		}
@@ -35,13 +37,13 @@ func main() {
 		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
 		cfg, err := config.Load(*cfgPath)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "load config:", err)
+			fmt.Fprintln(os.Stderr, t.loadConfigPrefix, err)
 			os.Exit(1)
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		if err := runServe(ctx, cfg, *cfgPath, os.Stdout); err != nil {
-			fmt.Fprintln(os.Stderr, "serve error:", err)
+		if err := runServe(ctx, cfg, *cfgPath, os.Stdout, resolveCLILang(*langFlag)); err != nil {
+			fmt.Fprintln(os.Stderr, t.serveErrPrefix, err)
 			os.Exit(1)
 		}
 	case "version", "--version":
@@ -59,12 +61,13 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: kimimi-gateway <serve|create-admin|pair|hook-relay|version> [flags]")
+	fmt.Fprintln(os.Stderr, textFor(resolveCLILang("")).usageLine)
 }
 
-func runServe(ctx context.Context, cfg config.Config, configPath string, stdout io.Writer) error {
+func runServe(ctx context.Context, cfg config.Config, configPath string, stdout io.Writer, langOpt ...cliLang) error {
+	lang := pickCLILang(langOpt)
 	app, err := httpapi.NewApp(ctx, cfg, httpapi.WithOnListening(func(summary httpapi.StartupSummary) {
-		writeStartupCard(stdout, summary, configPath)
+		writeStartupCard(stdout, summary, configPath, lang)
 	}))
 	if err != nil {
 		return err
