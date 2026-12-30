@@ -986,3 +986,26 @@ func TestHTTPBootstrapConcurrentExactlyOne(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 }
+
+func TestAuthErrorLocalizesByAcceptLanguage(t *testing.T) {
+	env := newHandlerEnv(t)
+	for _, tc := range []struct {
+		accept string
+		want   string
+	}{
+		{"zh-CN,zh;q=0.9", "用户名或密码不正确"},
+		{"zh", "用户名或密码不正确"},
+		{"en-US,en;q=0.9", "invalid username or password"},
+		{"", "invalid username or password"},
+	} {
+		headers := map[string]string{}
+		if tc.accept != "" {
+			headers["Accept-Language"] = tc.accept
+		}
+		resp := env.do("POST", "/api/v1/auth/login", map[string]any{
+			"username": "nobody", "password": "wrong-password-1",
+		}, headers)
+		require.Equal(t, 401, resp.Status)
+		require.Equal(t, tc.want, resp.Msg)
+	}
+}

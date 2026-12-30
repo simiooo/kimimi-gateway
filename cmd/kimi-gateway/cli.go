@@ -269,15 +269,18 @@ func isTerminalReader(r io.Reader) bool {
 }
 
 func runCreateAdminCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	t := textFor(resolveCLILang(preScanLangArg(args)))
 	fs := flag.NewFlagSet("create-admin", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	cfgPath := fs.String("config", os.Getenv("KIMI_GATEWAY_CONFIG"), "path to config yaml")
-	dataDir := fs.String("data-dir", "", "override server.data_dir")
-	username := fs.String("username", "", "admin username")
-	password := fs.String("password", "", "admin password (prefer KIMI_GATEWAY_ADMIN_PASSWORD or stdin)")
+	cfgPath := fs.String("config", os.Getenv("KIMI_GATEWAY_CONFIG"), t.flagConfigDesc)
+	dataDir := fs.String("data-dir", "", t.flagDataDirDesc)
+	username := fs.String("username", "", t.flagUsernameDesc)
+	password := fs.String("password", "", t.flagPasswordDesc)
+	langFlag := fs.String("lang", "", t.flagLangDesc)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	t = textFor(resolveCLILang(*langFlag))
 	res, err := createAdmin(ctx, createAdminOptions{
 		ConfigPath: *cfgPath,
 		DataDir:    *dataDir,
@@ -285,29 +288,32 @@ func runCreateAdminCLI(ctx context.Context, args []string, stdin io.Reader, stdo
 		Password:   *password,
 	}, stdin)
 	if err != nil {
-		fmt.Fprintln(stderr, "create-admin error:", err)
+		fmt.Fprintln(stderr, t.createAdminErrPfx, err)
 		return 1
 	}
 	if res.AlreadyExisted {
-		fmt.Fprintf(stdout, "admin user already exists user_id=%s username=%s\n", res.UserID, res.Username)
+		fmt.Fprintf(stdout, t.adminExistsFmt, res.UserID, res.Username)
 	} else {
-		fmt.Fprintf(stdout, "created admin user user_id=%s username=%s\n", res.UserID, res.Username)
+		fmt.Fprintf(stdout, t.adminCreatedFmt, res.UserID, res.Username)
 	}
 	return 0
 }
 
 func runPairCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	t := textFor(resolveCLILang(preScanLangArg(args)))
 	fs := flag.NewFlagSet("pair", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	cfgPath := fs.String("config", os.Getenv("KIMI_GATEWAY_CONFIG"), "path to config yaml")
-	dataDir := fs.String("data-dir", "", "override server.data_dir")
-	gatewayURL := fs.String("url", "", "external gateway base URL embedded in the invite link")
-	ttl := fs.Duration("ttl", 15*time.Minute, "invite validity duration")
-	maxUses := fs.Int("max-uses", 1, "max invite uses")
-	jsonOut := fs.Bool("json", false, "output machine-readable JSON instead of the human-readable card")
+	cfgPath := fs.String("config", os.Getenv("KIMI_GATEWAY_CONFIG"), t.flagConfigDesc)
+	dataDir := fs.String("data-dir", "", t.flagDataDirDesc)
+	gatewayURL := fs.String("url", "", t.flagURLDesc)
+	ttl := fs.Duration("ttl", 15*time.Minute, t.flagTTLDesc)
+	maxUses := fs.Int("max-uses", 1, t.flagMaxUsesDesc)
+	jsonOut := fs.Bool("json", false, t.flagJSONDesc)
+	langFlag := fs.String("lang", "", t.flagLangDesc)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	t = textFor(resolveCLILang(*langFlag))
 	res, err := createPairInvite(ctx, pairOptions{
 		ConfigPath: *cfgPath,
 		DataDir:    *dataDir,
@@ -316,11 +322,11 @@ func runPairCLI(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		MaxUses:    *maxUses,
 	})
 	if err != nil {
-		fmt.Fprintln(stderr, "pair error:", err)
+		fmt.Fprintln(stderr, t.pairErrPrefix, err)
 		return 1
 	}
 	if !*jsonOut {
-		writePairCard(stdout, res, *ttl)
+		writePairCard(stdout, res, *ttl, resolveCLILang(*langFlag))
 		return 0
 	}
 	enc := json.NewEncoder(stdout)

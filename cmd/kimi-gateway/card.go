@@ -12,20 +12,22 @@ import (
 
 const cardRule = "────────────────────────────────────────────────────────────"
 
-func writeStartupCard(w io.Writer, s httpapi.StartupSummary, configPath string) {
+func writeStartupCard(w io.Writer, s httpapi.StartupSummary, configPath string, langOpt ...cliLang) {
 	if w == nil {
 		return
 	}
+	t := textFor(pickCLILang(langOpt))
 	var b strings.Builder
 	b.WriteString(cardRule + "\n")
 	if s.Version != "" {
-		fmt.Fprintf(&b, "  kimimi-gateway 已启动  (%s)\n", s.Version)
+		fmt.Fprintf(&b, t.cardTitleFmt, s.Version)
 	} else {
-		b.WriteString("  kimimi-gateway 已启动\n")
+		b.WriteString(cardRule + "\n")
+		b.WriteString("  kimimi-gateway\n")
 	}
 	b.WriteString(cardRule + "\n")
 	if s.PrimaryURL != "" {
-		fmt.Fprintf(&b, "  手机连接地址  %s\n", s.PrimaryURL)
+		fmt.Fprintf(&b, "  %s  %s\n", t.labelMobileURL, s.PrimaryURL)
 	}
 	extraShown := 0
 	for _, u := range s.LANURLs {
@@ -35,25 +37,25 @@ func writeStartupCard(w io.Writer, s httpapi.StartupSummary, configPath string) 
 		if extraShown >= 2 {
 			break
 		}
-		fmt.Fprintf(&b, "  其它地址      %s\n", u)
+		fmt.Fprintf(&b, "  %s  %s\n", t.labelOtherURL, u)
 		extraShown++
 	}
 	if s.LoopbackURL != "" {
-		fmt.Fprintf(&b, "  本机地址      %s\n", s.LoopbackURL)
+		fmt.Fprintf(&b, "  %s  %s\n", t.labelLocalURL, s.LoopbackURL)
 	}
-	b.WriteString("  健康检查      /healthz  /readyz  /metrics\n")
+	fmt.Fprintf(&b, "  %s  /healthz  /readyz  /metrics\n", t.labelHealth)
 
 	if s.NeedsBootstrap {
 		b.WriteString("\n")
 		if s.BootstrapCode != "" {
-			fmt.Fprintf(&b, "  初始化码：%s\n", s.BootstrapCode)
-			b.WriteString("  手机端不区分大小写，可不带短横线；也可以直接扫码免输入。\n")
+			fmt.Fprintf(&b, t.initCodeFmt, s.BootstrapCode)
+			b.WriteString(t.initCodeHint)
 			link := auth.BuildBootstrapURL(s.PrimaryURL, s.BootstrapCode)
-			b.WriteString("\n  用手机相机或本 App 扫码，自动填入地址与初始化码：\n")
+			b.WriteString(t.initCodeQRHint)
 			if qr, err := renderTerminalQR(link, defaultQRMaxColumns); err == nil {
 				b.WriteString(qr)
 			} else {
-				b.WriteString("  二维码尺寸超出当前终端宽度，请直接复制以下链接：\n")
+				b.WriteString(t.qrTooWideHint)
 				fmt.Fprintf(&b, "  %s\n", link)
 			}
 		} else {
@@ -61,49 +63,73 @@ func writeStartupCard(w io.Writer, s httpapi.StartupSummary, configPath string) 
 			if path == "" {
 				path = "<data_dir>/bootstrap_token"
 			}
-			fmt.Fprintf(&b, "  初始化码文件位置：%s\n", path)
+			fmt.Fprintf(&b, t.initCodeFileFmt, path)
 		}
 	} else {
 		b.WriteString("\n")
-		b.WriteString("  已有管理员账号，无需初始化。\n")
+		b.WriteString(t.alreadyAdminLine)
 		cfgPath := strings.TrimSpace(configPath)
 		if cfgPath == "" {
 			cfgPath = "<config.yaml>"
 		}
-		fmt.Fprintf(&b, "  需要配对手机时，运行：kimimi-gateway pair --config %s\n", cfgPath)
+		fmt.Fprintf(&b, t.pairCmdHintFmt, cfgPath)
 	}
 	b.WriteString(cardRule + "\n")
-	b.WriteString("  日常日志输出到 stderr；systemd 下用 journalctl --user -u kimimi-gateway -f 查看\n")
+	b.WriteString(t.logFooter)
 	_, _ = io.WriteString(w, b.String())
 }
 
-func writePairCard(w io.Writer, res *pairResult, ttl time.Duration) {
+func writePairCard(w io.Writer, res *pairResult, ttl time.Duration, langOpt ...cliLang) {
 	if w == nil || res == nil {
 		return
 	}
+	lang := pickCLILang(langOpt)
+	t := textFor(lang)
 	var b strings.Builder
 	b.WriteString(cardRule + "\n")
-	b.WriteString("  kimimi-gateway 手机配对邀请\n")
+	b.WriteString(t.pairCardTitle)
 	b.WriteString(cardRule + "\n")
-	fmt.Fprintf(&b, "  手机连接地址  %s\n", res.BaseURL)
-	fmt.Fprintf(&b, "  邀请链接      %s\n", res.PairURL)
+	fmt.Fprintf(&b, "  %s  %s\n", t.pairLabelBase, res.BaseURL)
+	fmt.Fprintf(&b, "  %s  %s\n", t.pairLabelInvite, res.PairURL)
 	expires := time.UnixMilli(res.ExpiresAtMs).Local().Format("2006-01-02 15:04:05")
-	fmt.Fprintf(&b, "  有效期        %s（至 %s）\n", formatTTLChinese(ttl), expires)
-	fmt.Fprintf(&b, "  可用次数      %d 次\n", res.MaxUses)
+	if lang == langZH {
+		fmt.Fprintf(&b, "  %s  %s（至 %s）\n", t.pairLabelTTL, formatTTLChinese(ttl), expires)
+	} else {
+		fmt.Fprintf(&b, "  %s  %s (until %s)\n", t.pairLabelTTL, formatTTLEN(ttl), expires)
+	}
+	maxUsesStr := fmt.Sprintf(t.maxUsesFmt, res.MaxUses)
+	if lang != langZH {
+		maxUsesStr = pluralUsesEN(res.MaxUses)
+	}
+	fmt.Fprintf(&b, "  %s  %s\n", t.pairLabelMaxUses, maxUsesStr)
 	if res.LoopbackOnly {
-		b.WriteString("  提示：当前仅监听本机回环，手机如需连接请将 listen_addr 改为 0.0.0.0:18800\n")
+		b.WriteString(t.loopbackWarn)
 	}
 	b.WriteString("\n")
 	if qr, err := renderTerminalQR(res.PairURL, defaultQRMaxColumns); err == nil {
-		b.WriteString("  扫码连接：\n")
+		b.WriteString(t.qrScanLabel)
 		b.WriteString(qr)
-		b.WriteString("  用手机相机或本 App「扫码连接」扫描上方二维码即可加入。\n")
+		b.WriteString(t.pairQRFooter)
 	} else {
-		b.WriteString("  二维码尺寸超出当前终端宽度，请直接复制上方邀请链接。\n")
-		b.WriteString("  用手机相机或本 App「扫码连接」扫码，或手动粘贴邀请链接即可加入。\n")
+		b.WriteString(t.pairQRTooWideHint)
+		b.WriteString(t.pairQRTip)
 	}
 	b.WriteString(cardRule + "\n")
 	_, _ = io.WriteString(w, b.String())
+}
+
+func pluralUsesEN(n int) string {
+	if n == 1 {
+		return "1 use"
+	}
+	return fmt.Sprintf("%d uses", n)
+}
+
+func formatTTLEN(d time.Duration) string {
+	if d <= 0 {
+		return "15m"
+	}
+	return d.Round(time.Second).String()
 }
 
 func formatTTLChinese(d time.Duration) string {

@@ -302,3 +302,9 @@ make build && make test && make test-race
 | `version` | 打印网关版本号 |
 
 GitHub Actions 自动构建与发包：推送 `main` 自动跑 `CI`（含纯 Go 测试与静态检查）；推 tag `v...` 或在 Actions 页面手动运行 `Release`（`workflow_dispatch` 填 `version`）会交叉编译五平台包（`linux_amd64`、`linux_arm64`、`darwin_amd64`、`darwin_arm64`、`windows_amd64`，均 `CGO_ENABLED=0` 静态构建为 `.tar.gz`，Windows 包内二进制名为 `kimimi-gateway.exe`）并发布到 GitHub Releases（附 `SHA256SUMS.txt`）。
+
+
+### 界面与命令行语言（中英文 i18n）
+- `serve`、`create-admin`、`pair` 支持 `--lang zh` 或 `--lang en` 参数，也可用环境变量 `KIMI_GATEWAY_LANG=zh` 固定；未指定时按 `LC_ALL` → `LC_MESSAGES` → `LANG` 自动识别（`zh` 系中文，其余英文）。
+- 启动信息卡、`pair` 配对卡、`create-admin` 输出、错误前缀与 `--help` 参数说明均提供中英文；二维码与深链内容不受语言影响。
+- 认证接口错误消息支持 `Accept-Language: zh`（客户端会自动按所选语言发送），未带该请求头时保持英文默认消息以兼容 API 调用方。
