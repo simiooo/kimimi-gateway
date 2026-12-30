@@ -40,6 +40,16 @@ const (
 	// CodeBootstrapClosed (HTTP 404): first admin already exists / bootstrap
 	// token removed; route is permanently closed (PLAN §22.6).
 	CodeBootstrapClosed = 40104
+	// CodeUserNotFound (HTTP 404): admin account-management target user does
+	// not exist (details.reason=USER_NOT_FOUND). Never HTTP 401 (40105 is not
+	// a token-expiry code).
+	CodeUserNotFound = 40105
+	// CodeLastAdminProtected (HTTP 409): operation would revoke or disable the
+	// last active system admin (details.reason=LAST_ADMIN_PROTECTED).
+	CodeLastAdminProtected = 40106
+	// CodeCannotDisableSelf (HTTP 409): admin tried to disable their own
+	// account (details.reason=CANNOT_DISABLE_SELF).
+	CodeCannotDisableSelf = 40107
 	// CodeRouteNotFound (HTTP 404): unknown route under the auth handler.
 	CodeRouteNotFound = 40400
 	// CodeMethodNotAllowed (HTTP 405): unsupported HTTP method.
@@ -140,8 +150,8 @@ func (h *Handler) writeOK(w http.ResponseWriter, r *http.Request, data any) {
 	writeEnvelope(w, r, http.StatusOK, protocol.CodeSuccess, "ok", data, nil)
 }
 
-// NewHandler builds a chi.Router with all auth and admin invite routes mounted
-// under /api/v1:
+// NewHandler builds a chi.Router with all auth and admin account-management
+// routes mounted under /api/v1:
 //
 //	GET    /api/v1/auth/bootstrap-status
 //	POST   /api/v1/auth/bootstrap
@@ -151,9 +161,13 @@ func (h *Handler) writeOK(w http.ResponseWriter, r *http.Request, data any) {
 //	POST   /api/v1/auth/register
 //	GET    /api/v1/auth/me                    (Bearer JWT)
 //	POST   /api/v1/auth/change-password       (Bearer JWT)
-//	POST   /api/v1/admin/invites              (Bearer JWT + system admin)
-//	GET    /api/v1/admin/invites              (Bearer JWT + system admin)
-//	DELETE /api/v1/admin/invites/{invite_id}  (Bearer JWT + system admin)
+//	POST   /api/v1/admin/invites              (Bearer JWT + live system admin)
+//	GET    /api/v1/admin/invites              (Bearer JWT + live system admin)
+//	DELETE /api/v1/admin/invites/{invite_id}  (Bearer JWT + live system admin)
+//	GET    /api/v1/admin/users                (Bearer JWT + live system admin)
+//	POST   /api/v1/admin/users                (Bearer JWT + live system admin)
+//	PATCH  /api/v1/admin/users/{user_id}      (Bearer JWT + live system admin)
+//	POST   /api/v1/admin/users/{user_id}:reset-password (Bearer JWT + live system admin)
 func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 	h := &Handler{svc: svc, maxBodyBytes: DefaultMaxBodyBytes}
 	for _, opt := range opts {
@@ -181,9 +195,16 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 		r.Use(svc.AuthMiddleware)
 		r.Get("/api/v1/auth/me", h.handleMe)
 		r.Post("/api/v1/auth/change-password", h.handleChangePassword)
-		r.Post("/api/v1/admin/invites", h.handleCreateInvite)
-		r.Get("/api/v1/admin/invites", h.handleListInvites)
-		r.Delete("/api/v1/admin/invites/{invite_id}", h.handleDeleteInvite)
+		r.Group(func(r chi.Router) {
+			r.Use(svc.LiveUserAuthMiddleware())
+			r.Post("/api/v1/admin/invites", h.handleCreateInvite)
+			r.Get("/api/v1/admin/invites", h.handleListInvites)
+			r.Delete("/api/v1/admin/invites/{invite_id}", h.handleDeleteInvite)
+			r.Get("/api/v1/admin/users", h.handleAdminListUsers)
+			r.Post("/api/v1/admin/users", h.handleAdminCreateUser)
+			r.Patch("/api/v1/admin/users/{user_id}", h.handleAdminUpdateUser)
+			r.Post("/api/v1/admin/users/{user_id}:reset-password", h.handleAdminResetUserPassword)
+		})
 	})
 	return r
 }
@@ -268,24 +289,27 @@ func localizeAuthMessage(r *http.Request, msg string) string {
 }
 
 var authZhMessages = map[string]string{
-	"too many bootstrap attempts":            "初始化尝试次数过多，请稍后再试",
-	"too many login attempts":                "登录尝试次数过多，请稍后再试",
-	"request body too large":                 "请求内容过大",
-	"invalid request body":                   "请求格式不正确",
-	"password must be at least 8 characters": "密码长度至少为 8 位",
-	"invalid request":                        "请求参数不正确",
-	"old password is incorrect":              "原密码不正确",
-	"invalid bootstrap token":                "初始化码不正确或已失效",
-	"invalid username or password":           "用户名或密码不正确",
-	"unauthorized":                           "登录状态已失效，请重新登录",
-	"invalid refresh token":                  "登录凭据已失效，请重新登录",
-	"invite code is invalid":                 "邀请码无效",
-	"invite code has expired":                "邀请码已过期",
-	"invite code has been exhausted":         "邀请码使用次数已满",
-	"username already taken":                 "该用户名已被使用",
-	"bootstrap is closed":                    "管理员已初始化，请直接登录",
-	"route not found":                        "接口不存在",
-	"method not allowed":                     "不支持的请求方法",
+	"too many bootstrap attempts":                    "初始化尝试次数过多，请稍后再试",
+	"too many login attempts":                        "登录尝试次数过多，请稍后再试",
+	"request body too large":                         "请求内容过大",
+	"invalid request body":                           "请求格式不正确",
+	"password must be at least 8 characters":         "密码长度至少为 8 位",
+	"invalid request":                                "请求参数不正确",
+	"old password is incorrect":                      "原密码不正确",
+	"invalid bootstrap token":                        "初始化码不正确或已失效",
+	"invalid username or password":                   "用户名或密码不正确",
+	"unauthorized":                                   "登录状态已失效，请重新登录",
+	"invalid refresh token":                          "登录凭据已失效，请重新登录",
+	"invite code is invalid":                         "邀请码无效",
+	"invite code has expired":                        "邀请码已过期",
+	"invite code has been exhausted":                 "邀请码使用次数已满",
+	"username already taken":                         "该用户名已被使用",
+	"bootstrap is closed":                            "管理员已初始化，请直接登录",
+	"route not found":                                "接口不存在",
+	"method not allowed":                             "不支持的请求方法",
+	"user not found":                                 "用户不存在",
+	"cannot remove or disable the last active admin": "不能撤销或停用最后一名可用系统管理员",
+	"cannot disable your own account":                "不能停用当前登录的账号",
 }
 
 func mapAuthError(err error) (status, code int, msg string, details map[string]any, retryAfterSec int) {
@@ -371,6 +395,15 @@ func mapAuthError(err error) (status, code int, msg string, details map[string]a
 	case errors.Is(err, ErrBootstrapClosed):
 		return http.StatusNotFound, CodeBootstrapClosed, "bootstrap is closed",
 			map[string]any{"reason": "BOOTSTRAP_CLOSED"}, 0
+	case errors.Is(err, ErrUserNotFound):
+		return http.StatusNotFound, CodeUserNotFound, "user not found",
+			map[string]any{"reason": "USER_NOT_FOUND"}, 0
+	case errors.Is(err, ErrLastAdminProtected):
+		return http.StatusConflict, CodeLastAdminProtected, "cannot remove or disable the last active admin",
+			map[string]any{"reason": "LAST_ADMIN_PROTECTED"}, 0
+	case errors.Is(err, ErrCannotDisableSelf):
+		return http.StatusConflict, CodeCannotDisableSelf, "cannot disable your own account",
+			map[string]any{"reason": "CANNOT_DISABLE_SELF"}, 0
 	case errors.Is(err, ErrForbidden):
 		return http.StatusForbidden, CodeForbiddenAdmin, "forbidden",
 			map[string]any{"reason": "TENANT_FORBIDDEN"}, 0

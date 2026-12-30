@@ -49,6 +49,29 @@ func (s *Service) AuthMiddleware(next http.Handler) http.Handler {
 	return RequireAuth(s.tokens)(next)
 }
 
+// LiveUserAuthMiddleware must be mounted after AuthMiddleware. It reloads the
+// authenticated user from storage on every request so role changes and
+// account disabling take effect immediately, before the JWT expires. Missing
+// or disabled accounts get HTTP 401 + code 40101.
+func (s *Service) LiveUserAuthMiddleware() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			principal, ok := UserFromContext(r.Context())
+			if !ok || principal.UserID == "" {
+				writeUnauthorized(w, r)
+				return
+			}
+			user, err := s.repo.GetUserByID(r.Context(), principal.UserID)
+			if err != nil || user == nil || user.Disabled {
+				writeUnauthorized(w, r)
+				return
+			}
+			live := tenancy.Principal{UserID: user.UserID, SystemRole: user.SystemRole}
+			next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), live)))
+		})
+	}
+}
+
 func bearerToken(header string) string {
 	header = strings.TrimSpace(header)
 	if header == "" {

@@ -305,6 +305,133 @@ paths:
                 $ref: '#/components/schemas/InviteDeleteResponse'
         default:
           $ref: '#/components/responses/Error'
+  '/api/v1/admin/users':
+    get:
+      operationId: adminListUsers
+      summary: 查询用户列表（系统 admin，实时角色校验）
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 100
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: 用户列表（items 按 created_at_ms、user_id 升序；total 为全量用户数）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUserListResponse'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: adminCreateUser
+      summary: 创建用户账号（系统 admin，system_role 默认 member）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminCreateUserRequest'
+      responses:
+        '200':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUserResponse'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/admin/users/{user_id}':
+    patch:
+      operationId: adminUpdateUser
+      summary: 修改用户系统角色或启停状态（系统 admin，带最后一名管理员/停用本人护栏）
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminUpdateUserRequest'
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUserResponse'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/admin/users/{user_id}:reset-password':
+    post:
+      operationId: adminResetUserPassword
+      summary: 重置用户密码并吊销其全部 refresh token（系统 admin）
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminResetPasswordRequest'
+      responses:
+        '200':
+          description: 重置成功（返回更新后的用户，不含密码或哈希）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUserResponse'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
   '/api/v1/gateway/info':
     get:
       operationId: getGatewayInfo
@@ -2111,6 +2238,63 @@ components:
           type: string
         revoked:
           type: boolean
+    AdminUser:
+      type: object
+      required: [user_id, username, system_role, disabled, created_at_ms, updated_at_ms]
+      properties:
+        user_id:
+          type: string
+        username:
+          type: string
+        system_role:
+          type: string
+          enum: [admin, member]
+        disabled:
+          type: boolean
+        created_at_ms:
+          type: integer
+          format: int64
+        updated_at_ms:
+          type: integer
+          format: int64
+    AdminUserList:
+      type: object
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminUser'
+        total:
+          type: integer
+          description: 全量用户总数（不受 limit/offset 截断）
+    AdminCreateUserRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+        system_role:
+          type: string
+          enum: [admin, member]
+          default: member
+    AdminUpdateUserRequest:
+      type: object
+      description: system_role 与 disabled 至少传一个；两者都缺省返回 400 code 40001
+      properties:
+        system_role:
+          type: string
+          enum: [admin, member]
+        disabled:
+          type: boolean
+    AdminResetPasswordRequest:
+      type: object
+      required: [new_password]
+      properties:
+        new_password:
+          type: string
     InviteList:
       type: object
       required: [invites]
@@ -4129,6 +4313,20 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/Invite'
+    AdminUserListResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/AdminUserList'
+    AdminUserResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/AdminUser'
     InviteDeleteResponse:
       allOf:
         - $ref: '#/components/schemas/Envelope'

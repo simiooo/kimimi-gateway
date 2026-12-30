@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"sort"
 	"sync"
 
 	"github.com/simiooo/kimimi-gateway/internal/tenancy"
@@ -140,6 +141,64 @@ func (r *MemRepository) UpdateUserPassword(_ context.Context, userID, passwordHa
 	u.PasswordHash = passwordHash
 	u.UpdatedAtMs = nowMs
 	return nil
+}
+
+func (r *MemRepository) ListUsers(_ context.Context, limit, offset int) ([]*User, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	all := make([]*User, 0, len(r.usersByID))
+	for _, u := range r.usersByID {
+		all = append(all, cloneUser(u))
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].CreatedAtMs != all[j].CreatedAtMs {
+			return all[i].CreatedAtMs < all[j].CreatedAtMs
+		}
+		return all[i].UserID < all[j].UserID
+	})
+	if offset >= len(all) {
+		return []*User{}, nil
+	}
+	end := offset + limit
+	if end > len(all) {
+		end = len(all)
+	}
+	return all[offset:end], nil
+}
+
+func (r *MemRepository) CountActiveAdmins(_ context.Context) (int, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	n := 0
+	for _, u := range r.usersByID {
+		if u.SystemRole == tenancy.SystemRoleAdmin && !u.Disabled {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (r *MemRepository) UpdateUserAccount(_ context.Context, userID string, role *tenancy.SystemRole, disabled *bool, nowMs int64) (*User, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	u, ok := r.usersByID[userID]
+	if !ok {
+		return nil, ErrUserNotFound
+	}
+	if role != nil {
+		u.SystemRole = *role
+	}
+	if disabled != nil {
+		u.Disabled = *disabled
+	}
+	u.UpdatedAtMs = nowMs
+	return cloneUser(u), nil
 }
 
 func (r *MemRepository) CreateRefreshToken(_ context.Context, rec *RefreshTokenRecord) error {
