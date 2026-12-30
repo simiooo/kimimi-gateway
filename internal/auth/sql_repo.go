@@ -248,6 +248,76 @@ func (r *SQLRepository) UpdateUserPassword(ctx context.Context, userID, password
 	return err
 }
 
+func (r *SQLRepository) ListUsers(ctx context.Context, limit, offset int) ([]*User, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	var rows []userRow
+	err := r.db.NewRaw(
+		`SELECT `+userColumns+` FROM users ORDER BY created_at_ms ASC, user_id ASC LIMIT ? OFFSET ?`,
+		limit, offset,
+	).Scan(ctx, &rows)
+	if errors.Is(err, sql.ErrNoRows) {
+		return []*User{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*User, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.toUser())
+	}
+	return out, nil
+}
+
+func (r *SQLRepository) CountActiveAdmins(ctx context.Context) (int, error) {
+	var count int
+	if err := r.db.NewRaw(
+		`SELECT COUNT(*) FROM users WHERE system_role = ? AND disabled = ?`,
+		string(tenancy.SystemRoleAdmin), false,
+	).Scan(ctx, &count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func (r *SQLRepository) UpdateUserAccount(ctx context.Context, userID string, role *tenancy.SystemRole, disabled *bool, nowMs int64) (*User, error) {
+	var out *User
+	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		var row userRow
+		err := tx.NewRaw(`SELECT `+userColumns+` FROM users WHERE user_id = ?`, userID).Scan(ctx, &row)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrUserNotFound
+		}
+		if err != nil {
+			return err
+		}
+		u := row.toUser()
+		if role != nil {
+			u.SystemRole = *role
+		}
+		if disabled != nil {
+			u.Disabled = *disabled
+		}
+		u.UpdatedAtMs = nowMs
+		if _, err := tx.NewRaw(
+			`UPDATE users SET system_role = ?, disabled = ?, updated_at_ms = ? WHERE user_id = ?`,
+			string(u.SystemRole), u.Disabled, nowMs, userID,
+		).Exec(ctx); err != nil {
+			return err
+		}
+		out = u
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (r *SQLRepository) CreateRefreshToken(ctx context.Context, rec *RefreshTokenRecord) error {
 	if rec == nil || rec.TokenHash == "" {
 		return ErrInvalidInput

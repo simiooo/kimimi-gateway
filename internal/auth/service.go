@@ -61,6 +61,7 @@ type Service struct {
 	pairCodes        *PairCodeManager
 
 	mu              sync.Mutex
+	adminMu         sync.Mutex
 	dataDir         string
 	bootstrapClosed bool
 

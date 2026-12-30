@@ -1,6 +1,10 @@
 package auth
 
-import "context"
+import (
+	"context"
+
+	"github.com/simiooo/kimimi-gateway/internal/tenancy"
+)
 
 // Repository is the persistence contract for auth data. It is implemented by
 // MemRepository (in-memory, concurrency-safe) and SQLRepository (Bun-backed,
@@ -21,6 +25,17 @@ type Repository interface {
 	BootstrapCreateAdmin(ctx context.Context, u *User) error
 	// UpdateUserPassword replaces the password hash and updates updated_at_ms.
 	UpdateUserPassword(ctx context.Context, userID, passwordHash string, nowMs int64) error
+	// ListUsers returns users ordered by created_at_ms ascending, then user_id
+	// ascending for stable pagination. A non-positive limit uses the repository
+	// default (100); a negative offset is treated as 0.
+	ListUsers(ctx context.Context, limit, offset int) ([]*User, error)
+	// CountActiveAdmins counts users with system_role = 'admin' and disabled = false.
+	CountActiveAdmins(ctx context.Context) (int, error)
+	// UpdateUserAccount updates the non-nil fields of a user and advances
+	// updated_at_ms, returning the latest row. A nil role or disabled leaves
+	// that field unchanged. Returns (nil, ErrUserNotFound) when the user does
+	// not exist.
+	UpdateUserAccount(ctx context.Context, userID string, role *tenancy.SystemRole, disabled *bool, nowMs int64) (*User, error)
 
 	// Refresh tokens
 	CreateRefreshToken(ctx context.Context, rec *RefreshTokenRecord) error

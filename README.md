@@ -97,6 +97,19 @@ curl -fsS -X POST http://127.0.0.1:18800/api/v1/auth/login \
 | `sd_notify` | systemd 通知 | 监听就绪后发送 `READY=1`；退出前发送 `STOPPING=1`；配置了 `WATCHDOG_USEC`（unit `WatchdogSec=`）时按半周期自动发送 `WATCHDOG=1` 心跳 |
 | 进程自愈 | 退出码与锁 | 数据目录 `flock` 单实例防双开；崩溃由 systemd `Restart=always`、launchd `KeepAlive` 或 Docker `restart` 自动拉起 |
 
+### 管理员账号管理接口（系统 admin）
+
+以下端点均需 `Authorization: Bearer <access_token>`，且中间件每次请求都会实时查库校验账号状态与系统角色（降级或停用后旧 JWT 立即失效，不再信任 token 内的 `system_role`）：
+
+| 接口 | 方法 | 说明与业务码 |
+| --- | --- | --- |
+| `/api/v1/admin/users` | `GET` | 用户列表 `{"items":[...],"total":N}`；`limit` 默认 100 上限 200、`offset` 默认 0，非法值回退默认；按 `created_at_ms`、`user_id` 升序 |
+| `/api/v1/admin/users` | `POST` | 创建用户 `{"username","password","system_role"}`，`system_role` 缺省 `member`；重复用户名 409 `40002`，弱密码/非法参数 400 `40001` |
+| `/api/v1/admin/users/{user_id}` | `PATCH` | 修改 `system_role` 或 `disabled`（至少传一个）；目标不存在 404 `40105`，停用本人 409 `40107`，撤销/停用最后一名可用 admin 409 `40106`；角色变更或停用会吊销该用户全部 refresh token |
+| `/api/v1/admin/users/{user_id}:reset-password` | `POST` | 重置密码 `{"new_password"}` 并吊销该用户全部 refresh token；目标不存在 404 `40105` |
+
+用户对象仅返回 `user_id`、`username`、`system_role`、`disabled`、`created_at_ms`、`updated_at_ms`，绝不包含 `password_hash`。非 admin 访问 `/api/v1/admin/*` 返回 403 `42010`；未认证、token 无效或账号已停用返回 401 `40101`（`40105`/`40106`/`40107` 永不使用 HTTP 401）。注意 `40105`/`40106`/`40107` 是本模块新增的账号管理业务码，客户端按业务码与 `details.reason`（`USER_NOT_FOUND`/`LAST_ADMIN_PROTECTED`/`CANNOT_DISABLE_SELF`）分支处理。
+
 ### 2.1 Linux：用户级 `systemd --user`（推荐，非 root）
 
 Release 压缩包内已附带 `kimimi-gateway.service`（使用 `Type=notify` 对接 `sd_notify` + `WatchdogSec=60s` 看门狗 + `Restart=always` 自愈）。默认配置 `data_dir: "~/.kimi-gateway"`：

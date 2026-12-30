@@ -335,6 +335,71 @@ func runRepoContract(t *testing.T, newRepo repoFactory) {
 		require.True(t, sawRevoked)
 	})
 
+	t.Run("AdminUsers", func(t *testing.T) {
+		repo := newRepo(t)
+		empty, err := repo.ListUsers(ctx, 10, 0)
+		require.NoError(t, err)
+		require.NotNil(t, empty)
+		require.Empty(t, empty)
+		n, err := repo.CountActiveAdmins(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 0, n)
+
+		for _, u := range []*User{
+			{UserID: "u-b", Username: "b", PasswordHash: "h", SystemRole: tenancy.SystemRoleMember, CreatedAtMs: 1000, UpdatedAtMs: 1000},
+			{UserID: "u-a", Username: "a", PasswordHash: "h", SystemRole: tenancy.SystemRoleAdmin, CreatedAtMs: 1000, UpdatedAtMs: 1000},
+			{UserID: "u-c", Username: "c", PasswordHash: "h", SystemRole: tenancy.SystemRoleAdmin, Disabled: true, CreatedAtMs: 2000, UpdatedAtMs: 2000},
+			{UserID: "u-d", Username: "d", PasswordHash: "h", SystemRole: tenancy.SystemRoleAdmin, CreatedAtMs: 3000, UpdatedAtMs: 3000},
+		} {
+			require.NoError(t, repo.CreateUser(ctx, u))
+		}
+
+		n, err = repo.CountActiveAdmins(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 2, n, "disabled admin and member must not count as active admins")
+
+		all, err := repo.ListUsers(ctx, 10, 0)
+		require.NoError(t, err)
+		require.Len(t, all, 4)
+		require.Equal(t, []string{"u-a", "u-b", "u-c", "u-d"}, userIDs(all),
+			"created_at_ms asc then user_id asc")
+
+		page, err := repo.ListUsers(ctx, 2, 1)
+		require.NoError(t, err)
+		require.Equal(t, []string{"u-b", "u-c"}, userIDs(page))
+
+		none, err := repo.ListUsers(ctx, 10, 99)
+		require.NoError(t, err)
+		require.NotNil(t, none)
+		require.Empty(t, none)
+
+		role := tenancy.SystemRoleAdmin
+		updated, err := repo.UpdateUserAccount(ctx, "u-b", &role, nil, 4000)
+		require.NoError(t, err)
+		require.NotNil(t, updated)
+		require.Equal(t, tenancy.SystemRoleAdmin, updated.SystemRole)
+		require.False(t, updated.Disabled)
+		require.Equal(t, int64(4000), updated.UpdatedAtMs)
+		require.Equal(t, int64(1000), updated.CreatedAtMs)
+		stored, err := repo.GetUserByID(ctx, "u-b")
+		require.NoError(t, err)
+		require.Equal(t, updated, stored)
+
+		disabled := true
+		updated, err = repo.UpdateUserAccount(ctx, "u-b", nil, &disabled, 5000)
+		require.NoError(t, err)
+		require.Equal(t, tenancy.SystemRoleAdmin, updated.SystemRole)
+		require.True(t, updated.Disabled)
+		require.Equal(t, int64(5000), updated.UpdatedAtMs)
+		stored, err = repo.GetUserByID(ctx, "u-b")
+		require.NoError(t, err)
+		require.Equal(t, updated, stored)
+
+		missing, err := repo.UpdateUserAccount(ctx, "u-missing", &role, nil, 6000)
+		require.ErrorIs(t, err, ErrUserNotFound)
+		require.Nil(t, missing)
+	})
+
 	t.Run("BootstrapConcurrency", func(t *testing.T) {
 		repo := newRepo(t)
 		const workers = 20
@@ -447,4 +512,12 @@ func TestMemProjectGrantRoleUpgrade(t *testing.T) {
 	pm, _ = repo.GetProjectMember(ctx, "w1", "u1")
 	require.Equal(t, "editor", pm.Role)
 	require.Equal(t, int64(2000), pm.UpdatedAtMs)
+}
+
+func userIDs(users []*User) []string {
+	out := make([]string, 0, len(users))
+	for _, u := range users {
+		out = append(out, u.UserID)
+	}
+	return out
 }
