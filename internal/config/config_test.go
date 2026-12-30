@@ -13,6 +13,9 @@ func TestDefaultConfigIsAdminOnlyAndSQLite(t *testing.T) {
 	if cfg.Database.Driver != "sqlite" {
 		t.Fatalf("expected sqlite default, got %q", cfg.Database.Driver)
 	}
+	if cfg.Server.ListenAddr != "0.0.0.0:18800" {
+		t.Fatalf("expected LAN-reachable default listen_addr, got %q", cfg.Server.ListenAddr)
+	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
 	}

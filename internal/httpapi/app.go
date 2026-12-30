@@ -68,6 +68,19 @@ type options struct {
 	tokenProvider    upstream.TokenProvider
 	hookRelayCommand string
 	logger           *slog.Logger
+	onListening      func(StartupSummary)
+}
+
+// StartupSummary is delivered once after the HTTP listener is bound and the
+// service is ready to accept traffic. It feeds the CLI startup card.
+type StartupSummary struct {
+	BindAddr       string
+	LoopbackURL    string
+	LANURLs        []string
+	PrimaryURL     string
+	NeedsBootstrap bool
+	BootstrapCode  string
+	Version        string
 }
 
 // Option configures NewApp.
@@ -96,6 +109,17 @@ func WithLogger(l *slog.Logger) Option {
 	return func(o *options) {
 		if l != nil {
 			o.logger = l
+		}
+	}
+}
+
+// WithOnListening registers a callback invoked once after the listener has
+// bound, gateway_endpoint has been written and the server is serving. The
+// default is nil (no output).
+func WithOnListening(fn func(StartupSummary)) Option {
+	return func(o *options) {
+		if fn != nil {
+			o.onListening = fn
 		}
 	}
 }
@@ -150,9 +174,16 @@ type App struct {
 
 	handler http.Handler
 
+	onListening func(StartupSummary)
+
 	baseURL    atomic.Value
 	ready      atomic.Bool
 	migrations bool
+
+	urlMu       sync.RWMutex
+	loopbackURL string
+	primaryURL  string
+	lanURLs     []string
 
 	startMu   sync.Mutex
 	startDone bool
@@ -202,10 +233,11 @@ func NewApp(ctx context.Context, cfg config.Config, opts ...Option) (*App, error
 	}
 
 	app := &App{
-		cfg:       cfg,
-		dataDir:   dataDir,
-		logger:    o.logger,
-		startedAt: time.Now().UTC(),
+		cfg:         cfg,
+		dataDir:     dataDir,
+		logger:      o.logger,
+		startedAt:   time.Now().UTC(),
+		onListening: o.onListening,
 	}
 	fail := func(err error) (*App, error) {
 		_ = app.Close()
@@ -659,7 +691,8 @@ func (a *App) DataDir() string { return a.dataDir }
 // InstanceID returns the stable gateway instance id.
 func (a *App) InstanceID() string { return a.instanceID }
 
-// BaseURL returns the HTTP base URL once ListenAndServe has bound a listener.
+// BaseURL returns the HTTP base URL for same-host requests once ListenAndServe
+// has bound a listener (loopback when bound to a wildcard address).
 func (a *App) BaseURL() string {
 	if v := a.baseURL.Load(); v != nil {
 		if s, ok := v.(string); ok {
@@ -667,6 +700,48 @@ func (a *App) BaseURL() string {
 		}
 	}
 	return ""
+}
+
+// LoopbackURL returns the loopback URL after binding (empty when bound
+// exclusively to a non-loopback IP).
+func (a *App) LoopbackURL() string {
+	a.urlMu.RLock()
+	defer a.urlMu.RUnlock()
+	return a.loopbackURL
+}
+
+// PrimaryAdvertisedURL returns the URL advertised to phones: the first LAN URL
+// when bound to a wildcard address with LAN interfaces, otherwise the bound
+// loopback/IP URL.
+func (a *App) PrimaryAdvertisedURL() string {
+	a.urlMu.RLock()
+	defer a.urlMu.RUnlock()
+	if a.primaryURL != "" {
+		return a.primaryURL
+	}
+	return a.BaseURL()
+}
+
+// AdvertisedURLs returns every reachable URL (LAN URLs for wildcard binds,
+// otherwise the single bound URL).
+func (a *App) AdvertisedURLs() []string {
+	a.urlMu.RLock()
+	defer a.urlMu.RUnlock()
+	if len(a.lanURLs) > 0 {
+		return append([]string(nil), a.lanURLs...)
+	}
+	if a.primaryURL != "" {
+		return []string{a.primaryURL}
+	}
+	return nil
+}
+
+func (a *App) setAdvertised(addrs AdvertisedAddresses) {
+	a.urlMu.Lock()
+	a.loopbackURL = addrs.LoopbackURL
+	a.primaryURL = addrs.PrimaryURL
+	a.lanURLs = append([]string(nil), addrs.LANURLs...)
+	a.urlMu.Unlock()
 }
 
 // Ready reports whether Start completed and the background subsystems run.
@@ -842,9 +917,10 @@ func (a *App) ListenAndServe(ctx context.Context) error {
 		_ = a.Close()
 		return fmt.Errorf("listen %s: %w", a.cfg.Server.ListenAddr, err)
 	}
-	boundURL := "http://" + ln.Addr().String()
-	a.setBaseURL(boundURL)
-	if err := os.WriteFile(filepath.Join(a.dataDir, gatewayEndpointFilename), []byte(boundURL+"\n"), 0o600); err != nil {
+	addrs := resolveAdvertisedAddresses(ln.Addr().String(), defaultInterfaceAddrs)
+	a.setAdvertised(addrs)
+	a.setBaseURL(addrs.LocalURL)
+	if err := os.WriteFile(filepath.Join(a.dataDir, gatewayEndpointFilename), []byte(addrs.PrimaryURL+"\n"), 0o600); err != nil {
 		_ = ln.Close()
 		_ = a.Close()
 		return fmt.Errorf("write gateway endpoint file: %w", err)
@@ -860,6 +936,9 @@ func (a *App) ListenAndServe(ctx context.Context) error {
 		a.logger.Info("kimimi-gateway listening", "addr", ln.Addr().String(), "instance_id", a.instanceID)
 		errCh <- srv.Serve(ln)
 	}()
+	if a.onListening != nil {
+		a.emitStartupSummary(ctx, addrs)
+	}
 	_ = supervisor.SdNotify("READY=1")
 	go supervisor.NotifyWatchdogTicker(ctx)
 
@@ -881,6 +960,30 @@ func (a *App) ListenAndServe(ctx context.Context) error {
 		}
 		return err
 	}
+}
+
+func (a *App) emitStartupSummary(ctx context.Context, addrs AdvertisedAddresses) {
+	summary := StartupSummary{
+		BindAddr:    addrs.BindAddr,
+		LoopbackURL: addrs.LoopbackURL,
+		LANURLs:     append([]string(nil), addrs.LANURLs...),
+		PrimaryURL:  addrs.PrimaryURL,
+		Version:     version.Version,
+	}
+	statusCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	needs, err := a.authSvc.BootstrapStatus(statusCtx)
+	if err != nil {
+		a.logger.Warn("read bootstrap status failed", "error", err)
+	} else {
+		summary.NeedsBootstrap = needs
+	}
+	if summary.NeedsBootstrap {
+		if raw, rerr := os.ReadFile(filepath.Join(a.dataDir, auth.BootstrapTokenFilename)); rerr == nil {
+			summary.BootstrapCode = strings.TrimSpace(string(raw))
+		}
+	}
+	a.onListening(summary)
 }
 
 // Close gracefully stops every subsystem in the documented order. It is

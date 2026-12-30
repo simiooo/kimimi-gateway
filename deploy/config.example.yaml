@@ -1,5 +1,7 @@
 server:
-  listen_addr: "127.0.0.1:18800"
+  # 监听局域网供手机连接（Gateway 自带账号/JWT 鉴权）；上游 kimi web 仍只绑 127.0.0.1，切勿暴露公网。
+  # 只想本机访问时改为 "127.0.0.1:18800"。
+  listen_addr: "0.0.0.0:18800"
   data_dir: "~/.kimimi-gateway"
   trusted_proxies: ["127.0.0.1/32"]
 database:
