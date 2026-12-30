@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -121,6 +122,8 @@ func (h *Handler) register(r chi.Router) {
 	r.Get("/sessions/{session_id}/context/items", h.handleContextItems)
 	r.Get("/sessions/{session_id}/context/items/{item_id}", h.handleContextItem)
 	r.Get("/sessions/{sid}/agents/{aid}/turns", h.handleListAgentTurns)
+	r.Get("/sessions/{session_id}/file-history/changes", h.handleFileHistoryChanges)
+	r.Get("/sessions/{session_id}/file-history/content", h.handleFileHistoryContent)
 	r.Get("/sessions/{session_id}/skills", h.handleSessionSkills)
 	r.Get("/skills", h.handleListSkills)
 	r.Get("/models", h.handleListModels)
@@ -777,6 +780,77 @@ func (h *Handler) handleListAgentTurns(w http.ResponseWriter, r *http.Request) {
 	}
 	q := filterQuery(r.URL.Query(), "before_ordinal", "page_size")
 	data, err := h.svc.GetAgentTurns(r.Context(), p, chi.URLParam(r, "sid"), aid, q)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeOK(w, r, data)
+}
+
+func parseTurnNumber(raw string) (int, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, invalidInputf("turn_number is required")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, invalidInputf("turn_number must be a non-negative integer")
+		}
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, invalidInputf("turn_number must be a non-negative integer")
+	}
+	return n, nil
+}
+
+func (h *Handler) handleFileHistoryChanges(w http.ResponseWriter, r *http.Request) {
+	p, ok := h.requirePrincipal(w, r)
+	if !ok {
+		return
+	}
+	turn, err := parseTurnNumber(r.URL.Query().Get("turn_number"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	q := url.Values{}
+	q.Set("turn_number", strconv.Itoa(turn))
+	data, err := h.svc.GetFileHistoryChanges(r.Context(), p, chi.URLParam(r, "session_id"), q)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeOK(w, r, data)
+}
+
+func (h *Handler) handleFileHistoryContent(w http.ResponseWriter, r *http.Request) {
+	p, ok := h.requirePrincipal(w, r)
+	if !ok {
+		return
+	}
+	in := r.URL.Query()
+	turn, err := parseTurnNumber(in.Get("turn_number"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	path := in.Get("path")
+	if strings.TrimSpace(path) == "" {
+		writeError(w, r, invalidInputf("path is required"))
+		return
+	}
+	q := url.Values{}
+	q.Set("turn_number", strconv.Itoa(turn))
+	q.Set("path", path)
+	if phase := strings.TrimSpace(in.Get("phase")); phase != "" {
+		if phase != "start" && phase != "end" {
+			writeError(w, r, invalidInputf("phase must be start or end"))
+			return
+		}
+		q.Set("phase", phase)
+	}
+	data, err := h.svc.GetFileHistoryContent(r.Context(), p, chi.URLParam(r, "session_id"), q)
 	if err != nil {
 		writeError(w, r, err)
 		return

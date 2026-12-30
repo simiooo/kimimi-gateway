@@ -126,6 +126,8 @@ func TestOpenAPIContract(t *testing.T) {
 		{"POST", "/api/v1/sessions/{sid}/agents/{aid}/queue:order"},
 		{"POST", "/api/v1/sessions/{sid}/agents/{aid}/queue/{prompt_id}:abort"},
 		{"GET", "/api/v1/sessions/{sid}/agents/{aid}/turns"},
+		{"GET", "/api/v1/sessions/{session_id}/file-history/changes"},
+		{"GET", "/api/v1/sessions/{session_id}/file-history/content"},
 		{"POST", "/api/v1/sessions/{sid}/interactions/{interaction_id}"},
 		{"GET", "/api/v1/drafts"},
 		{"PUT", "/api/v1/attachments/{client_file_id}"},

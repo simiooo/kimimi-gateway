@@ -92,6 +92,7 @@ curl -fsS -X POST http://127.0.0.1:18800/api/v1/auth/login \
 | `GET /readyz` | Readiness 就绪探针 | 数据库 `PingContext` 与迁移完成才返回 `200 {"status":"ready"}`；数据库不可达返回 `503` |
 | `GET /metrics` | Prometheus 指标 | 标准文本格式：Go 运行时与进程指标 + `kimimi_gateway_http_requests_total`、`kimimi_gateway_http_request_duration_seconds` |
 | `GET /api/v1/auth/bootstrap-status` | 公开初始化状态接口 | 无需 JWT；`users` 表为空返回 `{"code":0,"msg":"ok","data":{"needs_bootstrap":true}}`，已初始化后为 `false`；客户端据此决定是否展示首次初始化页 |
+| `GET /api/v1/sessions/{session_id}/file-history/changes`、`/file-history/content` | 文件变动历史只读代理 | 需会话读权限；按 `turn_number` 透传上游某轮文件变动列表，以及按 `turn_number` + `path` + 可选 `phase=start\|end` 预览该轮检查点文件内容 |
 | `sd_notify` | systemd 通知 | 监听就绪后发送 `READY=1`；退出前发送 `STOPPING=1`；配置了 `WATCHDOG_USEC`（unit `WatchdogSec=`）时按半周期自动发送 `WATCHDOG=1` 心跳 |
 | 进程自愈 | 退出码与锁 | 数据目录 `flock` 单实例防双开；崩溃由 systemd `Restart=always`、launchd `KeepAlive` 或 Docker `restart` 自动拉起 |
 

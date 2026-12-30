@@ -1062,6 +1062,84 @@ paths:
           $ref: '#/components/responses/Error'
         default:
           $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{session_id}/file-history/changes':
+    get:
+      operationId: getSessionFileHistoryChanges
+      summary: 拉取某轮的文件变动列表（只读透传上游）
+      description: |
+        返回上游该轮的文件变动摘要与是否已记录快照：
+        `{ changes: [{ path, status: added|modified|deleted, additions, deletions, binary?, oversize? }], recorded: bool }`。
+        `turn_number` 必填且为非负整数，多余 query 参数会被 Gateway 剥离。
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - name: turn_number
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        '200':
+          description: 某轮文件变动列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileHistoryChangesResponse'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{session_id}/file-history/content':
+    get:
+      operationId: getSessionFileHistoryContent
+      summary: 预览某轮检查点的文件内容（只读透传上游）
+      description: |
+        返回文件在该轮检查点的快照：`{ content: { version, content?, binary? } | null }`。
+        `turn_number` 必填且为非负整数；`path` 必填非空，可含中文与空格，Gateway 正确 URL 编码透传；
+        `phase` 可选 `start` 或 `end`（改动前/改动后版本），为空时不传给上游。
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - name: turn_number
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+        - name: path
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+        - name: phase
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [start, end]
+      responses:
+        '200':
+          description: 检查点文件内容
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileHistoryContentResponse'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
   '/api/v1/sessions/{sid}/prompts:commit':
     post:
       operationId: commitPrompt
@@ -2080,6 +2158,61 @@ components:
                 has_more:
                   type: boolean
               additionalProperties: true
+    FileHistoryChange:
+      type: object
+      required: [path, status, additions, deletions]
+      properties:
+        path:
+          type: string
+        status:
+          type: string
+          enum: [added, modified, deleted]
+        additions:
+          type: integer
+        deletions:
+          type: integer
+        binary:
+          type: boolean
+        oversize:
+          type: boolean
+    FileHistoryChangesResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [changes, recorded]
+              properties:
+                changes:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/FileHistoryChange'
+                recorded:
+                  type: boolean
+    FileHistoryContentEntry:
+      type: object
+      required: [version]
+      properties:
+        version:
+          type: integer
+        content:
+          type: string
+        binary:
+          type: boolean
+    FileHistoryContentResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [content]
+              properties:
+                content:
+                  oneOf:
+                    - $ref: '#/components/schemas/FileHistoryContentEntry'
+                    - type: 'null'
     HealthResponse:
       type: object
       required: [status]

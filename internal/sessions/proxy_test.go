@@ -143,6 +143,121 @@ func TestListAgentTurnsProxy(t *testing.T) {
 	require.Equal(t, 40101, eb.Code)
 }
 
+func TestFileHistoryProxy(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.grant("ws1", "alice", tenancy.RoleEditor)
+	env.sessionACL("s1", "ws1", "inherited", nil)
+
+	upstreamChanges := map[string]any{
+		"changes": []map[string]any{
+			{"path": "a.txt", "status": "modified", "additions": 12, "deletions": 3, "binary": false},
+			{"path": "b.bin", "status": "added", "additions": 0, "deletions": 0, "binary": true, "oversize": true},
+		},
+		"recorded": true,
+	}
+	upstreamContent := map[string]any{
+		"content": map[string]any{"version": 3, "content": "hello", "binary": false},
+	}
+	upstreamNullContent := map[string]any{"content": nil}
+
+	env.fake.setHandler(func(ctx context.Context, method, path string, body []byte) (*upstream.UpstreamResponse, error) {
+		u, _ := url.Parse(path)
+		if method == http.MethodGet {
+			switch u.Path {
+			case "/sessions/s1/file-history/changes":
+				return okResp(upstreamChanges), nil
+			case "/sessions/s1/file-history/content":
+				if u.Query().Get("phase") == "end" {
+					return okResp(upstreamContent), nil
+				}
+				return okResp(upstreamNullContent), nil
+			}
+		}
+		return okResp(map[string]any{}), nil
+	})
+
+	// Invalid inputs must fail before any upstream call.
+	for _, reqPath := range []string{
+		"/api/v1/sessions/s1/file-history/changes",
+		"/api/v1/sessions/s1/file-history/changes?turn_number=",
+		"/api/v1/sessions/s1/file-history/changes?turn_number=-1",
+		"/api/v1/sessions/s1/file-history/changes?turn_number=abc",
+		"/api/v1/sessions/s1/file-history/content?turn_number=3",
+		"/api/v1/sessions/s1/file-history/content?turn_number=3&path=%20%20",
+		"/api/v1/sessions/s1/file-history/content?turn_number=3&path=foo&phase=middle",
+		"/api/v1/sessions/s1/file-history/content?turn_number=-1&path=foo",
+		"/api/v1/sessions/s1/file-history/content?path=foo",
+	} {
+		rec, eb := env.request(http.MethodGet, reqPath, "alice", nil, nil)
+		require.Equalf(t, http.StatusBadRequest, rec.Code, "path=%s body=%s", reqPath, rec.Body.String())
+		require.Equalf(t, 40001, eb.Code, "path=%s", reqPath)
+	}
+	require.Empty(t, env.fake.snapshot())
+
+	rec, eb := env.request(http.MethodGet, "/api/v1/sessions/s1/file-history/changes?turn_number=2&evil=1", "alice", nil, nil)
+	require.Equalf(t, 200, rec.Code, rec.Body.String())
+	require.Equal(t, 0, eb.Code)
+	calls := env.fake.snapshot()
+	require.Len(t, calls, 1)
+	require.Equal(t, http.MethodGet, calls[0].Method)
+	require.Equal(t, "/sessions/s1/file-history/changes?turn_number=2", calls[0].Path)
+	wantChanges, err := json.Marshal(upstreamChanges)
+	require.NoError(t, err)
+	require.JSONEq(t, string(wantChanges), string(eb.Data))
+
+	contentPath := "中文 文件.txt"
+	contentQuery := url.Values{
+		"turn_number": {"3"},
+		"path":        {contentPath},
+		"phase":       {"end"},
+		"evil":        {"1"},
+	}.Encode()
+	rec, eb = env.request(http.MethodGet, "/api/v1/sessions/s1/file-history/content?"+contentQuery, "alice", nil, nil)
+	require.Equalf(t, 200, rec.Code, rec.Body.String())
+	calls = env.fake.snapshot()
+	require.Len(t, calls, 2)
+	wantContentQuery := url.Values{
+		"turn_number": {"3"},
+		"path":        {contentPath},
+		"phase":       {"end"},
+	}.Encode()
+	require.Equal(t, "/sessions/s1/file-history/content?"+wantContentQuery, calls[1].Path)
+	u, err := url.Parse(calls[1].Path)
+	require.NoError(t, err)
+	require.Equal(t, contentPath, u.Query().Get("path"))
+	require.Empty(t, u.Query().Get("evil"))
+	wantContent, err := json.Marshal(upstreamContent)
+	require.NoError(t, err)
+	require.JSONEq(t, string(wantContent), string(eb.Data))
+
+	// Empty phase is omitted from the upstream query; null content passes through.
+	rec, eb = env.request(http.MethodGet, "/api/v1/sessions/s1/file-history/content?turn_number=0&path=foo&phase=", "alice", nil, nil)
+	require.Equalf(t, 200, rec.Code, rec.Body.String())
+	calls = env.fake.snapshot()
+	require.Len(t, calls, 3)
+	require.Equal(t, "/sessions/s1/file-history/content?path=foo&turn_number=0", calls[2].Path)
+	require.JSONEq(t, `{"content":null}`, string(eb.Data))
+
+	// Non-member without read access is rejected before calling upstream.
+	before := len(env.fake.snapshot())
+	rec, eb = env.request(http.MethodGet, "/api/v1/sessions/s1/file-history/changes?turn_number=2", "dave", nil, nil)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	require.Equal(t, 42010, eb.Code)
+	rec, eb = env.request(http.MethodGet, "/api/v1/sessions/s1/file-history/content?turn_number=2&path=foo", "dave", nil, nil)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	require.Equal(t, 42010, eb.Code)
+	require.Len(t, env.fake.snapshot(), before)
+
+	// Unauthenticated requests return 401 without calling upstream.
+	rec, eb = env.request(http.MethodGet, "/api/v1/sessions/s1/file-history/changes?turn_number=2", "", nil, nil)
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+	require.Equal(t, 40101, eb.Code)
+	rec, eb = env.request(http.MethodGet, "/api/v1/sessions/s1/file-history/content?turn_number=2&path=foo", "", nil, nil)
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+	require.Equal(t, 40101, eb.Code)
+	require.Len(t, env.fake.snapshot(), before)
+}
+
 func TestExportFallbackAndPreparingRejected(t *testing.T) {
 	env := newTestEnv(t, nil)
 	env.grant("ws1", "alice", tenancy.RoleEditor)
