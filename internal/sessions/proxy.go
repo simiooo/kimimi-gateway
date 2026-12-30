@@ -66,6 +66,18 @@ func (s *Service) GetAgentTurns(ctx context.Context, p tenancy.Principal, sessio
 		"/sessions/"+url.PathEscape(sessionID)+"/agents/"+url.PathEscape(agentID)+"/turns", query)
 }
 
+// GetFileHistoryChanges proxies GET /sessions/{sid}/file-history/changes.
+func (s *Service) GetFileHistoryChanges(ctx context.Context, p tenancy.Principal, sessionID string, query url.Values) (json.RawMessage, error) {
+	return s.proxySessionGet(ctx, p, sessionID,
+		"/sessions/"+url.PathEscape(sessionID)+"/file-history/changes", query)
+}
+
+// GetFileHistoryContent proxies GET /sessions/{sid}/file-history/content.
+func (s *Service) GetFileHistoryContent(ctx context.Context, p tenancy.Principal, sessionID string, query url.Values) (json.RawMessage, error) {
+	return s.proxySessionGet(ctx, p, sessionID,
+		"/sessions/"+url.PathEscape(sessionID)+"/file-history/content", query)
+}
+
 // GetContextItem proxies GET /sessions/{sid}/context/items/{item_id}.
 func (s *Service) GetContextItem(ctx context.Context, p tenancy.Principal, sessionID, itemID string, query url.Values) (json.RawMessage, error) {
 	if strings.TrimSpace(itemID) == "" {
