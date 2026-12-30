@@ -96,19 +96,24 @@ type cliText struct {
 	adminCreatedFmt   string
 	adminExistsFmt    string
 
-	cardTitleFmt     string
-	labelMobileURL   string
-	labelOtherURL    string
-	labelLocalURL    string
-	labelHealth      string
-	initCodeFmt      string
-	initCodeHint     string
-	initCodeQRHint   string
-	initCodeFileFmt  string
-	qrTooWideHint    string
-	alreadyAdminLine string
-	pairCmdHintFmt   string
-	logFooter        string
+	cardTitleFmt           string
+	labelMobileURL         string
+	labelOtherURL          string
+	labelLocalURL          string
+	labelHealth            string
+	labelScanLink          string
+	labelAllInterfacesFmt  string
+	recommendedTag         string
+	loopbackListenWarn     string
+	loopbackQRDisabledHint string
+	initCodeFmt            string
+	initCodeHint           string
+	initCodeQRHint         string
+	initCodeFileFmt        string
+	qrTooWideHint          string
+	alreadyAdminLine       string
+	pairCmdHintFmt         string
+	logFooter              string
 
 	pairCardTitle     string
 	pairLabelBase     string
@@ -143,19 +148,24 @@ func textFor(lang cliLang) cliText {
 			adminCreatedFmt:   "已创建管理员  user_id=%s  username=%s\n",
 			adminExistsFmt:    "该管理员账号已存在  user_id=%s  username=%s\n",
 
-			cardTitleFmt:     "  kimimi-gateway 已启动  (%s)\n",
-			labelMobileURL:   "手机连接地址",
-			labelOtherURL:    "其它地址",
-			labelLocalURL:    "本机地址",
-			labelHealth:      "健康检查",
-			initCodeFmt:      "  初始化码：%s\n",
-			initCodeHint:     "  手机端不区分大小写，可不带短横线；也可以直接扫码免输入。\n",
-			initCodeQRHint:   "  用手机相机或本 App 扫码，自动填入地址与初始化码：\n",
-			initCodeFileFmt:  "  初始化码文件位置：%s\n",
-			qrTooWideHint:    "  二维码尺寸超出当前终端宽度，请直接复制以下链接：\n",
-			alreadyAdminLine: "  已有管理员账号，无需初始化。\n",
-			pairCmdHintFmt:   "  需要配对手机时，运行：kimimi-gateway pair --lang zh --config %s\n",
-			logFooter:        "  日常日志输出到 stderr；systemd 下用 journalctl --user -u kimimi-gateway -f 查看\n",
+			cardTitleFmt:           "  kimimi-gateway 已启动  (%s)\n",
+			labelMobileURL:         "手机连接地址",
+			labelOtherURL:          "其它地址",
+			labelLocalURL:          "本机地址",
+			labelHealth:            "健康检查",
+			labelScanLink:          "扫码链接",
+			labelAllInterfacesFmt:  "全部网络接口（共 %d 个）",
+			recommendedTag:         "  (推荐)",
+			loopbackListenWarn:     "  注意：当前仅监听 127.0.0.1，手机连不上；请把配置文件 server.listen_addr 改为 \"0.0.0.0:18800\" 并重启后扫码连接\n",
+			loopbackQRDisabledHint: "  当前仅监听回环地址，已跳过二维码（手机扫码无法打开 127.0.0.1）；按上方提示改为 0.0.0.0 重启后再扫码。\n",
+			initCodeFmt:            "  初始化码：%s\n",
+			initCodeHint:           "  手机端不区分大小写，可不带短横线；也可以直接扫码免输入。\n",
+			initCodeQRHint:         "  用手机相机或本 App 扫下方二维码（相机扫码打开连接网页，点按钮跳转 App；App 内扫码直接识别）：\n",
+			initCodeFileFmt:        "  初始化码文件位置：%s\n",
+			qrTooWideHint:          "  二维码尺寸超出当前终端宽度，请直接复制以下链接：\n",
+			alreadyAdminLine:       "  已有管理员账号，无需初始化。\n",
+			pairCmdHintFmt:         "  需要配对手机时，运行：kimimi-gateway pair --lang zh --config %s\n",
+			logFooter:              "  日常日志输出到 stderr；systemd 下用 journalctl --user -u kimimi-gateway -f 查看\n",
 
 			pairCardTitle:     "  kimimi-gateway 手机配对邀请\n",
 			pairLabelBase:     "手机连接地址",
@@ -165,9 +175,9 @@ func textFor(lang cliLang) cliText {
 			maxUsesFmt:        "%d 次",
 			loopbackWarn:      "  提示：当前仅监听本机回环，手机如需连接请将 listen_addr 改为 0.0.0.0:18800\n",
 			qrScanLabel:       "  扫码连接：\n",
-			pairQRFooter:      "  用手机相机或本 App「扫码连接」扫描上方二维码即可加入。\n",
-			pairQRTooWideHint: "  二维码尺寸超出当前终端宽度，请直接复制上方邀请链接。\n",
-			pairQRTip:         "  用手机相机或本 App「扫码连接」扫码，或手动粘贴邀请链接即可加入。\n",
+			pairQRFooter:      "  手机相机扫码打开连接网页后点按钮跳转 App；用本 App「扫码连接」扫码可直接识别加入。\n",
+			pairQRTooWideHint: "  二维码尺寸超出当前终端宽度，请直接复制上方扫描链接或邀请链接。\n",
+			pairQRTip:         "  用手机相机扫码打开网页点按钮跳转 App，或用本 App「扫码连接」扫码，或手动粘贴邀请链接即可加入。\n",
 		}
 	}
 	return cliText{
@@ -188,19 +198,24 @@ func textFor(lang cliLang) cliText {
 		adminCreatedFmt:   "created admin user user_id=%s username=%s\n",
 		adminExistsFmt:    "admin user already exists user_id=%s username=%s\n",
 
-		cardTitleFmt:     "  kimimi-gateway started  (%s)\n",
-		labelMobileURL:   "Mobile URL  ",
-		labelOtherURL:    "Other URL   ",
-		labelLocalURL:    "Local URL   ",
-		labelHealth:      "Health      ",
-		initCodeFmt:      "  Bootstrap code: %s\n",
-		initCodeHint:     "  Case-insensitive; hyphen optional. Or scan the QR code to fill in automatically.\n",
-		initCodeQRHint:   "  Scan with your phone camera or this app to prefill URL and code:\n",
-		initCodeFileFmt:  "  Bootstrap code file: %s\n",
-		qrTooWideHint:    "  QR code is too wide for this terminal; copy this link instead:\n",
-		alreadyAdminLine: "  Admin account already initialized.\n",
-		pairCmdHintFmt:   "  To pair a phone, run: kimimi-gateway pair --config %s\n",
-		logFooter:        "  Logs go to stderr; under systemd view with: journalctl --user -u kimimi-gateway -f\n",
+		cardTitleFmt:           "  kimimi-gateway started  (%s)\n",
+		labelMobileURL:         "Mobile URL  ",
+		labelOtherURL:          "Other URL   ",
+		labelLocalURL:          "Local URL   ",
+		labelHealth:            "Health      ",
+		labelScanLink:          "Scan link   ",
+		labelAllInterfacesFmt:  "All network interfaces (%d)",
+		recommendedTag:         " (recommended)",
+		loopbackListenWarn:     "  WARNING: listening on 127.0.0.1 only; phones cannot connect. Set server.listen_addr to \"0.0.0.0:18800\" in the config file and restart before scanning.\n",
+		loopbackQRDisabledHint: "  Loopback-only listen: QR code skipped (phones cannot open 127.0.0.1). Set listen_addr to 0.0.0.0 and restart, then scan.\n",
+		initCodeFmt:            "  Bootstrap code: %s\n",
+		initCodeHint:           "  Case-insensitive; hyphen optional. Or scan the QR code to fill in automatically.\n",
+		initCodeQRHint:         "  Scan with your phone camera or this app (camera opens the connect page and the button jumps into the app; in-app scan recognizes it directly):\n",
+		initCodeFileFmt:        "  Bootstrap code file: %s\n",
+		qrTooWideHint:          "  QR code is too wide for this terminal; copy this link instead:\n",
+		alreadyAdminLine:       "  Admin account already initialized.\n",
+		pairCmdHintFmt:         "  To pair a phone, run: kimimi-gateway pair --config %s\n",
+		logFooter:              "  Logs go to stderr; under systemd view with: journalctl --user -u kimimi-gateway -f\n",
 
 		pairCardTitle:     "  kimimi-gateway phone pairing invite\n",
 		pairLabelBase:     "Mobile URL ",
@@ -210,8 +225,8 @@ func textFor(lang cliLang) cliText {
 		maxUsesFmt:        "%d",
 		loopbackWarn:      "  Note: listening on loopback only; set listen_addr to 0.0.0.0:18800 for phone access\n",
 		qrScanLabel:       "  Scan to pair:\n",
-		pairQRFooter:      "  Scan with your phone camera or the app's scan button to join.\n",
-		pairQRTooWideHint: "  QR code is too wide for this terminal; copy the invite link above.\n",
-		pairQRTip:         "  Scan with your phone camera or paste the invite link in the app to join.\n",
+		pairQRFooter:      "  Phone camera opens the connect page and its button jumps into the app; the app's scan button recognizes the QR directly.\n",
+		pairQRTooWideHint: "  QR code is too wide for this terminal; copy the scan link or invite link above.\n",
+		pairQRTip:         "  Scan with your phone camera to open the page and jump to the app, use the app's scan button, or paste the invite link manually.\n",
 	}
 }

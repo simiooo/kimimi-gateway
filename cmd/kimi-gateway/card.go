@@ -3,10 +3,10 @@ package main
 import (
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"time"
 
-	"github.com/simiooo/kimimi-gateway/internal/auth"
 	"github.com/simiooo/kimimi-gateway/internal/httpapi"
 )
 
@@ -29,16 +29,41 @@ func writeStartupCard(w io.Writer, s httpapi.StartupSummary, configPath string, 
 	if s.PrimaryURL != "" {
 		fmt.Fprintf(&b, "  %s  %s\n", t.labelMobileURL, s.PrimaryURL)
 	}
-	extraShown := 0
-	for _, u := range s.LANURLs {
-		if u == "" || u == s.PrimaryURL {
-			continue
+	if s.LoopbackOnly {
+		b.WriteString(t.loopbackListenWarn)
+	}
+	if len(s.AllInterfaceURLs) > 0 {
+		fmt.Fprintf(&b, "  %s\n", fmt.Sprintf(t.labelAllInterfacesFmt, len(s.AllInterfaceURLs)))
+		nameWidth := 0
+		for _, info := range s.AllInterfaceURLs {
+			if n := len([]rune(info.Name)); n > nameWidth {
+				nameWidth = n
+			}
 		}
-		if extraShown >= 2 {
-			break
+		for _, info := range s.AllInterfaceURLs {
+			name := info.Name
+			if name == "" {
+				name = "-"
+			}
+			pad := strings.Repeat(" ", nameWidth-len([]rune(name)))
+			tag := ""
+			if info.URL == s.PrimaryURL && s.PrimaryURL != "" {
+				tag = t.recommendedTag
+			}
+			fmt.Fprintf(&b, "    %s%s  %s%s\n", name, pad, info.URL, tag)
 		}
-		fmt.Fprintf(&b, "  %s  %s\n", t.labelOtherURL, u)
-		extraShown++
+	} else {
+		extraShown := 0
+		for _, u := range s.LANURLs {
+			if u == "" || u == s.PrimaryURL {
+				continue
+			}
+			if extraShown >= 2 {
+				break
+			}
+			fmt.Fprintf(&b, "  %s  %s\n", t.labelOtherURL, u)
+			extraShown++
+		}
 	}
 	if s.LoopbackURL != "" {
 		fmt.Fprintf(&b, "  %s  %s\n", t.labelLocalURL, s.LoopbackURL)
@@ -50,13 +75,18 @@ func writeStartupCard(w io.Writer, s httpapi.StartupSummary, configPath string, 
 		if s.BootstrapCode != "" {
 			fmt.Fprintf(&b, t.initCodeFmt, s.BootstrapCode)
 			b.WriteString(t.initCodeHint)
-			link := auth.BuildBootstrapURL(s.PrimaryURL, s.BootstrapCode)
-			b.WriteString(t.initCodeQRHint)
-			if qr, err := renderTerminalQR(link, defaultQRMaxColumns); err == nil {
-				b.WriteString(qr)
+			link := buildConnectBootstrapLink(s.PrimaryURL, s.BootstrapCode)
+			fmt.Fprintf(&b, "  %s  %s\n", t.labelScanLink, link)
+			if s.LoopbackOnly {
+				b.WriteString(t.loopbackQRDisabledHint)
 			} else {
-				b.WriteString(t.qrTooWideHint)
-				fmt.Fprintf(&b, "  %s\n", link)
+				b.WriteString(t.initCodeQRHint)
+				if qr, err := renderTerminalQR(link, defaultQRMaxColumns); err == nil {
+					b.WriteString(qr)
+				} else {
+					b.WriteString(t.qrTooWideHint)
+					fmt.Fprintf(&b, "  %s\n", link)
+				}
 			}
 		} else {
 			path := strings.TrimSpace(s.BootstrapFilePath)
@@ -89,8 +119,15 @@ func writePairCard(w io.Writer, res *pairResult, ttl time.Duration, langOpt ...c
 	b.WriteString(cardRule + "\n")
 	b.WriteString(t.pairCardTitle)
 	b.WriteString(cardRule + "\n")
+	scanLink := ""
+	if code := pairInviteCode(res); code != "" {
+		scanLink = buildConnectInviteLink(res.BaseURL, code)
+	}
 	fmt.Fprintf(&b, "  %s  %s\n", t.pairLabelBase, res.BaseURL)
 	fmt.Fprintf(&b, "  %s  %s\n", t.pairLabelInvite, res.PairURL)
+	if scanLink != "" {
+		fmt.Fprintf(&b, "  %s  %s\n", t.labelScanLink, scanLink)
+	}
 	expires := time.UnixMilli(res.ExpiresAtMs).Local().Format("2006-01-02 15:04:05")
 	if lang == langZH {
 		fmt.Fprintf(&b, "  %s  %s（至 %s）\n", t.pairLabelTTL, formatTTLChinese(ttl), expires)
@@ -106,7 +143,11 @@ func writePairCard(w io.Writer, res *pairResult, ttl time.Duration, langOpt ...c
 		b.WriteString(t.loopbackWarn)
 	}
 	b.WriteString("\n")
-	if qr, err := renderTerminalQR(res.PairURL, defaultQRMaxColumns); err == nil {
+	qrContent := scanLink
+	if qrContent == "" {
+		qrContent = res.PairURL
+	}
+	if qr, err := renderTerminalQR(qrContent, defaultQRMaxColumns); err == nil {
 		b.WriteString(t.qrScanLabel)
 		b.WriteString(qr)
 		b.WriteString(t.pairQRFooter)
@@ -116,6 +157,16 @@ func writePairCard(w io.Writer, res *pairResult, ttl time.Duration, langOpt ...c
 	}
 	b.WriteString(cardRule + "\n")
 	_, _ = io.WriteString(w, b.String())
+}
+
+func pairInviteCode(res *pairResult) string {
+	if code := strings.TrimSpace(res.Code); code != "" {
+		return code
+	}
+	if u, err := url.Parse(strings.TrimSpace(res.PairURL)); err == nil {
+		return strings.TrimSpace(u.Query().Get("code"))
+	}
+	return ""
 }
 
 func pluralUsesEN(n int) string {
