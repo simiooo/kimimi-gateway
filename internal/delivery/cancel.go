@@ -68,7 +68,7 @@ func (o *Orchestrator) RequestCancel(ctx context.Context, promptID string) (Canc
 			snap.DeliveryState = store.OutboxStateWithdrawRequested
 			snap.UpdatedAtMs = nowMs
 			o.publish(ctx, o.makeEvent(&snap, EventStateWithdrawRequested, "", row.AttemptCount, 0, ""))
-			cres, cerr := o.convergeWithdrawRequested(ctx, &snap)
+			cres, cerr := o.convergeWithdrawRequested(ctx, &snap, false)
 			if cerr != nil {
 				o.logger.WarnContext(ctx, "delivery: converge during cancel failed",
 					"prompt_id", promptID, "error", cerr)
@@ -86,7 +86,7 @@ func (o *Orchestrator) RequestCancel(ctx context.Context, promptID string) (Canc
 			}
 
 		case store.OutboxStateWithdrawRequested:
-			cres, cerr := o.convergeWithdrawRequested(ctx, row)
+			cres, cerr := o.convergeWithdrawRequested(ctx, row, false)
 			if cerr != nil {
 				o.logger.WarnContext(ctx, "delivery: converge during cancel failed",
 					"prompt_id", promptID, "error", cerr)

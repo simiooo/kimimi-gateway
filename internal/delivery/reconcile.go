@@ -111,25 +111,36 @@ func promptInTurns(data map[string]any, target string) (bool, string) {
 }
 
 func (o *Orchestrator) tryAbort(ctx context.Context, row *store.OutboxPrompt) (bool, error) {
+	ok, _, err := o.tryAbortDetailed(ctx, row)
+	return ok, err
+}
+
+// tryAbortDetailed additionally reports absent=true when upstream explicitly
+// answered that the prompt is not running/queued (404/40402 or aborted:false),
+// distinguishing a clean "not there" answer from a transport or 5xx failure.
+func (o *Orchestrator) tryAbortDetailed(ctx context.Context, row *store.OutboxPrompt) (ok bool, absent bool, err error) {
 	if o.upstream == nil {
-		return false, fmt.Errorf("delivery: upstream putter is nil")
+		return false, false, fmt.Errorf("delivery: upstream putter is nil")
 	}
 	actx, cancel := context.WithTimeout(ctx, o.requestTimeout())
 	defer cancel()
 	res, err := o.upstream.AbortPrompt(actx, row.SessionID, row.UpstreamPromptID)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if !isSuccessStatus(res.HTTPStatus) || res.Code != 0 {
-		return false, nil
+		if res.HTTPStatus == 404 || res.Code == 40402 {
+			return false, true, nil
+		}
+		return false, false, nil
 	}
 	data, derr := extractUpstreamData(res)
 	if derr == nil && data != nil {
 		if aborted, ok := data["aborted"].(bool); ok && !aborted {
-			return false, nil
+			return false, true, nil
 		}
 	}
-	return true, nil
+	return true, false, nil
 }
 
 func acceptedAsForLocation(location string) string {

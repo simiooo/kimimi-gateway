@@ -159,7 +159,7 @@ func (o *Orchestrator) DeliverPrompt(ctx context.Context, promptID string) (jobs
 		return jobs.PromptDeliverResult{Outcome: outcome}, nil
 	}
 	if row.DeliveryState == store.OutboxStateWithdrawRequested {
-		cres, err := o.convergeWithdrawRequested(ctx, row)
+		cres, err := o.convergeWithdrawRequested(ctx, row, true)
 		if err != nil {
 			return jobs.PromptDeliverResult{}, err
 		}
@@ -210,7 +210,7 @@ func (o *Orchestrator) DeliverPrompt(ctx context.Context, promptID string) (jobs
 		return jobs.PromptDeliverResult{}, err
 	}
 	if fresh.DeliveryState == store.OutboxStateWithdrawRequested {
-		cres, err := o.convergeWithdrawRequested(ctx, fresh)
+		cres, err := o.convergeWithdrawRequested(ctx, fresh, true)
 		if err != nil {
 			return jobs.PromptDeliverResult{}, err
 		}
@@ -256,7 +256,7 @@ func (o *Orchestrator) DeliverPrompt(ctx context.Context, promptID string) (jobs
 					return jobs.PromptDeliverResult{Outcome: outcome}, nil
 				}
 				if latest.DeliveryState == store.OutboxStateWithdrawRequested {
-					cres, cerr := o.convergeWithdrawRequested(ctx, latest)
+					cres, cerr := o.convergeWithdrawRequested(ctx, latest, false)
 					if cerr != nil {
 						return jobs.PromptDeliverResult{}, cerr
 					}
@@ -317,7 +317,7 @@ func (o *Orchestrator) handleReconcileError(ctx context.Context, row *store.Outb
 		return jobs.PromptDeliverResult{Outcome: outcome}, nil
 	}
 	if latest.DeliveryState == store.OutboxStateWithdrawRequested {
-		cres, cerr := o.convergeWithdrawRequested(ctx, latest)
+		cres, cerr := o.convergeWithdrawRequested(ctx, latest, false)
 		if cerr != nil {
 			return jobs.PromptDeliverResult{}, cerr
 		}
@@ -370,7 +370,7 @@ func (o *Orchestrator) handleNotMoved(ctx context.Context, promptID string, atte
 		return jobs.PromptDeliverResult{Outcome: outcome}, nil
 	}
 	if latest.DeliveryState == store.OutboxStateWithdrawRequested {
-		cres, cerr := o.convergeWithdrawRequested(ctx, latest)
+		cres, cerr := o.convergeWithdrawRequested(ctx, latest, false)
 		if cerr != nil {
 			return jobs.PromptDeliverResult{}, cerr
 		}
@@ -393,7 +393,7 @@ func (o *Orchestrator) handleNoPutRetryable(ctx context.Context, row *store.Outb
 		return jobs.PromptDeliverResult{Outcome: outcome}, nil
 	}
 	if latest.DeliveryState == store.OutboxStateWithdrawRequested {
-		cres, cerr := o.convergeWithdrawRequested(ctx, latest)
+		cres, cerr := o.convergeWithdrawRequested(ctx, latest, false)
 		if cerr != nil {
 			return jobs.PromptDeliverResult{}, cerr
 		}
@@ -411,8 +411,12 @@ func (o *Orchestrator) handlePutSuccess(ctx context.Context, cur *store.OutboxPr
 	case store.OutboxStateSubmitted:
 		return jobs.PromptDeliverResult{Outcome: jobs.DeliveryOutcomeSubmitted}, nil
 	case store.OutboxStateWithdrawn:
+		// Late PUT ack after a concurrent withdraw settled: make sure the prompt
+		// does not stay orphaned on upstream.
+		_, _ = o.tryAbort(ctx, cur)
 		return jobs.PromptDeliverResult{Outcome: jobs.DeliveryOutcomeWithdrawn}, nil
 	case store.OutboxStateExpiredToDraft:
+		_, _ = o.tryAbort(ctx, cur)
 		return jobs.PromptDeliverResult{Outcome: jobs.DeliveryOutcomeExpiredToDraft}, nil
 	case store.OutboxStateFailed:
 		return o.settleSubmitted(ctx, cur, decision.acceptedAs, true, attempt)
@@ -537,7 +541,7 @@ func (o *Orchestrator) handlePutRetryable(ctx context.Context, cur *store.Outbox
 		return jobs.PromptDeliverResult{Outcome: outcome}, nil
 	}
 	if cur.DeliveryState == store.OutboxStateWithdrawRequested {
-		cres, err := o.convergeWithdrawRequested(ctx, cur)
+		cres, err := o.convergeWithdrawRequested(ctx, cur, false)
 		if err != nil {
 			return jobs.PromptDeliverResult{}, err
 		}
@@ -552,7 +556,7 @@ func (o *Orchestrator) finishRetryable(ctx context.Context, cur *store.OutboxPro
 			return jobs.PromptDeliverResult{Outcome: outcome}, nil
 		}
 		if latest.DeliveryState == store.OutboxStateWithdrawRequested {
-			cres, cerr := o.convergeWithdrawRequested(ctx, latest)
+			cres, cerr := o.convergeWithdrawRequested(ctx, latest, false)
 			if cerr != nil {
 				return jobs.PromptDeliverResult{}, cerr
 			}
@@ -664,7 +668,7 @@ func (o *Orchestrator) settleFailed(ctx context.Context, row *store.OutboxPrompt
 			return jobs.PromptDeliverResult{Outcome: outcome}, nil
 		}
 		if latest.DeliveryState == store.OutboxStateWithdrawRequested {
-			cres, cerr := o.convergeWithdrawRequested(ctx, latest)
+			cres, cerr := o.convergeWithdrawRequested(ctx, latest, false)
 			if cerr != nil {
 				return jobs.PromptDeliverResult{}, cerr
 			}
@@ -736,7 +740,7 @@ func (o *Orchestrator) settleExpired(ctx context.Context, row *store.OutboxPromp
 			return jobs.PromptDeliverResult{Outcome: outcome}, nil
 		}
 		if latest.DeliveryState == store.OutboxStateWithdrawRequested {
-			cres, cerr := o.convergeWithdrawRequested(ctx, latest)
+			cres, cerr := o.convergeWithdrawRequested(ctx, latest, false)
 			if cerr != nil {
 				return jobs.PromptDeliverResult{}, cerr
 			}
@@ -761,7 +765,7 @@ type convergeResult struct {
 // convergeWithdrawRequested resolves a withdraw_requested row by reconciling
 // upstream state and issuing a best-effort :abort. Active/turn prompts are
 // recorded honestly as late deliveries rather than falsely marked withdrawn.
-func (o *Orchestrator) convergeWithdrawRequested(ctx context.Context, row *store.OutboxPrompt) (convergeResult, error) {
+func (o *Orchestrator) convergeWithdrawRequested(ctx context.Context, row *store.OutboxPrompt, settleIfAbsent bool) (convergeResult, error) {
 	latest, err := store.GetOutbox(ctx, o.db, row.PromptID)
 	if err != nil {
 		if errors.Is(err, store.ErrOutboxNotFound) {
@@ -788,11 +792,11 @@ func (o *Orchestrator) convergeWithdrawRequested(ctx context.Context, row *store
 		}
 		return convergeResult{Outcome: res.Outcome, State: store.OutboxStateSubmitted, LateDelivery: true}, nil
 	}
-	ok, aerr := o.tryAbort(ctx, latest)
+	ok, absent, aerr := o.tryAbortDetailed(ctx, latest)
 	if aerr != nil {
 		o.logger.WarnContext(ctx, "delivery: abort during withdraw failed", "prompt_id", latest.PromptID, "error", aerr)
 	}
-	if ok {
+	if ok || (settleIfAbsent && absent && !found) {
 		res, werr := o.settleWithdrawn(ctx, latest, []string{store.OutboxStateWithdrawRequested}, attempt)
 		if werr != nil {
 			return convergeResult{}, werr
