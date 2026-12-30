@@ -72,6 +72,20 @@ paths:
                 $ref: '#/components/schemas/AuthSessionResponse'
         default:
           $ref: '#/components/responses/Error'
+  '/api/v1/auth/bootstrap-status':
+    get:
+      operationId: authBootstrapStatus
+      summary: 查询是否需要首次初始化管理员（公开）
+      security: []
+      responses:
+        '200':
+          description: 当前是否需要首次初始化
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BootstrapStatusResponse'
+        default:
+          $ref: '#/components/responses/Error'
   '/api/v1/auth/login':
     post:
       operationId: authLogin
@@ -1941,6 +1955,13 @@ components:
           type: string
         device_name:
           type: string
+    BootstrapStatus:
+      type: object
+      required: [needs_bootstrap]
+      properties:
+        needs_bootstrap:
+          type: boolean
+          description: users 表为空（尚未初始化管理员）时为 true
     LoginRequest:
       type: object
       required: [username, password]
@@ -4053,6 +4074,13 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/AuthSession'
+    BootstrapStatusResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/BootstrapStatus'
     UserResponse:
       allOf:
         - $ref: '#/components/schemas/Envelope'

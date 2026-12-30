@@ -214,6 +214,76 @@ func TestHTTPBootstrapLifecycleAndSecurity(t *testing.T) {
 	require.Equal(t, sess.User.UserID, decodeSession(t, login).User.UserID)
 }
 
+func TestHTTPBootstrapStatusPublic(t *testing.T) {
+	env := newHandlerEnv(t)
+
+	before := env.do("GET", "/api/v1/auth/bootstrap-status", nil, nil)
+	require.Equal(t, http.StatusOK, before.Status, string(before.Raw))
+	require.Equal(t, 0, before.Code)
+	require.Equal(t, "ok", before.Msg)
+	var status struct {
+		NeedsBootstrap bool `json:"needs_bootstrap"`
+	}
+	require.NoError(t, json.Unmarshal(before.Data, &status))
+	require.True(t, status.NeedsBootstrap)
+
+	_ = env.bootstrapAdminHTTP("admin", "admin-password")
+
+	after := env.do("GET", "/api/v1/auth/bootstrap-status", nil, nil)
+	require.Equal(t, http.StatusOK, after.Status)
+	require.NoError(t, json.Unmarshal(after.Data, &status))
+	require.False(t, status.NeedsBootstrap)
+}
+
+func TestHTTPBootstrapAcceptsNormalizedCode(t *testing.T) {
+	env := newHandlerEnv(t)
+	ctx := context.Background()
+	created, err := env.svc.EnsureBootstrap(ctx, env.dataDir)
+	require.NoError(t, err)
+	require.True(t, created)
+	raw, err := os.ReadFile(filepath.Join(env.dataDir, BootstrapTokenFilename))
+	require.NoError(t, err)
+	normalized := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(string(raw))), "-", "")
+
+	resp := env.do("POST", "/api/v1/auth/bootstrap", map[string]any{
+		"token": normalized, "username": "admin", "password": "admin-password",
+	}, nil)
+	require.Equal(t, http.StatusOK, resp.Status, string(resp.Raw))
+	require.Equal(t, 0, resp.Code)
+}
+
+func TestHTTPBootstrapFailureRateLimited(t *testing.T) {
+	env := newHandlerEnv(t)
+	ctx := context.Background()
+	_, err := env.svc.EnsureBootstrap(ctx, env.dataDir)
+	require.NoError(t, err)
+	raw, err := os.ReadFile(filepath.Join(env.dataDir, BootstrapTokenFilename))
+	require.NoError(t, err)
+	token := strings.TrimSpace(string(raw))
+
+	for i := 0; i < 5; i++ {
+		bad := env.do("POST", "/api/v1/auth/bootstrap", map[string]any{
+			"token": "WRNG-CODE", "username": "admin", "password": "admin-password",
+		}, nil)
+		require.Equal(t, http.StatusUnauthorized, bad.Status)
+		require.Equal(t, CodeInvalidCredentials, bad.Code)
+	}
+	limited := env.do("POST", "/api/v1/auth/bootstrap", map[string]any{
+		"token": token, "username": "admin", "password": "admin-password",
+	}, nil)
+	require.Equal(t, http.StatusTooManyRequests, limited.Status)
+	require.Equal(t, CodeRateLimited, limited.Code)
+	require.Equal(t, "BOOTSTRAP_RATE_LIMITED", limited.Details["reason"])
+	require.NotEmpty(t, limited.Header.Get("Retry-After"))
+	require.NotContains(t, string(limited.Raw), token)
+
+	env.clock.Advance(7 * time.Second)
+	ok := env.do("POST", "/api/v1/auth/bootstrap", map[string]any{
+		"token": token, "username": "admin", "password": "admin-password",
+	}, nil)
+	require.Equal(t, http.StatusOK, ok.Status, string(ok.Raw))
+}
+
 func TestHTTPBootstrapBadPasswordDoesNotLeak(t *testing.T) {
 	env := newHandlerEnv(t)
 	ctx := context.Background()

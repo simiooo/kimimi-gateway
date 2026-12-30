@@ -143,6 +143,7 @@ func (h *Handler) writeOK(w http.ResponseWriter, r *http.Request, data any) {
 // NewHandler builds a chi.Router with all auth and admin invite routes mounted
 // under /api/v1:
 //
+//	GET    /api/v1/auth/bootstrap-status
 //	POST   /api/v1/auth/bootstrap
 //	POST   /api/v1/auth/login
 //	POST   /api/v1/auth/refresh
@@ -169,6 +170,7 @@ func NewHandler(svc *Service, opts ...HandlerOption) http.Handler {
 			map[string]any{"reason": "METHOD_NOT_ALLOWED"})
 	})
 
+	r.Get("/api/v1/auth/bootstrap-status", h.handleBootstrapStatus)
 	r.Post("/api/v1/auth/bootstrap", h.handleBootstrap)
 	r.Post("/api/v1/auth/login", h.handleLogin)
 	r.Post("/api/v1/auth/refresh", h.handleRefresh)
@@ -239,6 +241,15 @@ func (h *Handler) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func mapAuthError(err error) (status, code int, msg string, details map[string]any, retryAfterSec int) {
+	var brl *BootstrapRateLimitedError
+	if errors.As(err, &brl) {
+		sec := int(math.Ceil(brl.RetryAfter.Seconds()))
+		if sec < 1 {
+			sec = 1
+		}
+		return http.StatusTooManyRequests, CodeRateLimited, "too many bootstrap attempts",
+			map[string]any{"reason": "BOOTSTRAP_RATE_LIMITED", "retry_after_sec": sec}, sec
+	}
 	var tae *TooManyAttemptsError
 	if errors.As(err, &tae) {
 		sec := int(math.Ceil(tae.RetryAfter.Seconds()))
@@ -326,6 +337,15 @@ func clientIPFromRequest(r *http.Request) string {
 		return host
 	}
 	return r.RemoteAddr
+}
+
+func (h *Handler) handleBootstrapStatus(w http.ResponseWriter, r *http.Request) {
+	needs, err := h.svc.BootstrapStatus(r.Context())
+	if err != nil {
+		h.writeErr(w, r, err)
+		return
+	}
+	h.writeOK(w, r, map[string]any{"needs_bootstrap": needs})
 }
 
 func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
