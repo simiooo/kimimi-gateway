@@ -418,8 +418,10 @@ func TestRefreshRotationAndReuseDetection(t *testing.T) {
 	sess3, err := svc.Refresh(ctx, sess2.RefreshToken)
 	require.NoError(t, err)
 
-	// Replaying the long-superseded sess1 token triggers reuse detection and
-	// revokes every token of the user, including the fresh sess3 token.
+	// Past the refresh grace window, replaying the superseded sess1 token
+	// triggers reuse detection and revokes every token of the user, including
+	// the fresh sess3 token.
+	clock.Advance(DefaultRefreshGraceWindow + time.Second)
 	_, err = svc.Refresh(ctx, sess1.RefreshToken)
 	require.ErrorIs(t, err, ErrRefreshReuse)
 
@@ -437,8 +439,6 @@ func TestRefreshRotationAndReuseDetection(t *testing.T) {
 	require.NoError(t, err)
 	_, err = svc.Refresh(ctx, sess4.RefreshToken)
 	require.NoError(t, err)
-
-	_ = clock
 }
 
 func TestRefreshExpiredAndDisabledUser(t *testing.T) {

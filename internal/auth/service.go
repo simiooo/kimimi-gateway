@@ -67,6 +67,11 @@ type Service struct {
 
 	maxLoginFailures int
 	loginCooldowns   []time.Duration
+
+	refreshGraceMu       sync.Mutex
+	refreshGrace         map[string]*refreshGraceEntry
+	refreshGraceInFlight map[string]chan struct{}
+	refreshGraceWindow   time.Duration
 }
 
 // ServiceOption configures a Service.
@@ -130,12 +135,13 @@ func WithLoginCooldowns(cd []time.Duration) ServiceOption {
 // NewService builds a Service. tokens must be non-nil.
 func NewService(repo Repository, tokens *TokenService, opts ...ServiceOption) *Service {
 	s := &Service{
-		repo:             repo,
-		tokens:           tokens,
-		nowFunc:          time.Now,
-		passwordParams:   DefaultParams,
-		maxLoginFailures: defaultMaxLoginFailures,
-		loginCooldowns:   defaultLoginCooldowns,
+		repo:               repo,
+		tokens:             tokens,
+		nowFunc:            time.Now,
+		passwordParams:     DefaultParams,
+		maxLoginFailures:   defaultMaxLoginFailures,
+		loginCooldowns:     defaultLoginCooldowns,
+		refreshGraceWindow: DefaultRefreshGraceWindow,
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -366,8 +372,13 @@ func (s *Service) Login(ctx context.Context, username, password, deviceName, cli
 }
 
 // Refresh rotates an opaque refresh token and returns a fresh session.
-// Replaying an already-rotated token triggers reuse detection: every refresh
-// token of that user is revoked and ErrRefreshReuse is returned.
+// Replaying a token that was rotated within the refresh grace window
+// (DefaultRefreshGraceWindow) returns the identical session idempotently, so a
+// lost refresh response on a flaky network does not log the user out of every
+// device. Replaying an older rotated token (outside the window, or after
+// logout / password change / disable / global revocation) triggers reuse
+// detection: every refresh token of that user is revoked and ErrRefreshReuse
+// is returned.
 func (s *Service) Refresh(ctx context.Context, refreshTokenPlain string) (AuthSession, error) {
 	refreshTokenPlain = strings.TrimSpace(refreshTokenPlain)
 	if refreshTokenPlain == "" {
@@ -388,6 +399,18 @@ func (s *Service) Refresh(ctx context.Context, refreshTokenPlain string) (AuthSe
 	if user == nil || user.Disabled {
 		return AuthSession{}, ErrRefreshInvalid
 	}
+	var ownerCh chan struct{}
+	if sess, hit, oCh, waitCh := s.beginRefreshGrace(oldHash, user.UserID, s.now()); hit {
+		return sess, nil
+	} else if waitCh != nil {
+		s.waitRefreshGrace(ctx, waitCh)
+		if sess, ok := s.lookupRefreshGrace(oldHash, user.UserID, s.now()); ok {
+			return sess, nil
+		}
+	} else if oCh != nil {
+		ownerCh = oCh
+		defer s.endRefreshGrace(oldHash, ownerCh)
+	}
 	now := s.now()
 	nowMs := now.UnixMilli()
 	newPlain, err := GenerateOpaqueToken(32)
@@ -407,11 +430,20 @@ func (s *Service) Refresh(ctx context.Context, refreshTokenPlain string) (AuthSe
 	}
 	switch outcome {
 	case RotateOK:
-		return s.buildSession(user, newPlain, newRec)
+		sess, buildErr := s.buildSession(user, newPlain, newRec)
+		if buildErr != nil {
+			return AuthSession{}, buildErr
+		}
+		s.publishRefreshGrace(oldHash, user.UserID, newRec.TokenHash, sess, now, ownerCh)
+		return sess, nil
 	case RotateReuseDetected:
+		if sess, ok := s.lookupRefreshGrace(oldHash, user.UserID, s.now()); ok {
+			return sess, nil
+		}
 		if revokeErr := s.repo.RevokeAllUserRefreshTokens(ctx, oldRec.UserID, nowMs); revokeErr != nil {
 			return AuthSession{}, revokeErr
 		}
+		s.purgeRefreshGraceForUser(oldRec.UserID)
 		return AuthSession{}, ErrRefreshReuse
 	case RotateExpired:
 		return AuthSession{}, ErrRefreshExpired
@@ -430,7 +462,10 @@ func (s *Service) Logout(ctx context.Context, refreshTokenPlain string) error {
 	if refreshTokenPlain == "" {
 		return nil
 	}
-	return s.repo.RevokeRefreshToken(ctx, HashToken(refreshTokenPlain), s.nowMs())
+	tokenHash := HashToken(refreshTokenPlain)
+	err := s.repo.RevokeRefreshToken(ctx, tokenHash, s.nowMs())
+	s.purgeRefreshGraceForToken(tokenHash)
+	return err
 }
 
 // RevokeAllSessions revokes every refresh token of a user.
@@ -438,7 +473,9 @@ func (s *Service) RevokeAllSessions(ctx context.Context, userID string) error {
 	if userID == "" {
 		return nil
 	}
-	return s.repo.RevokeAllUserRefreshTokens(ctx, userID, s.nowMs())
+	err := s.repo.RevokeAllUserRefreshTokens(ctx, userID, s.nowMs())
+	s.purgeRefreshGraceForUser(userID)
+	return err
 }
 
 // ChangePassword verifies the old password, stores the new Argon2id hash and
@@ -473,7 +510,9 @@ func (s *Service) ChangePassword(ctx context.Context, userID, oldPassword, newPa
 	if err := s.repo.UpdateUserPassword(ctx, userID, hash, nowMs); err != nil {
 		return err
 	}
-	return s.repo.RevokeAllUserRefreshTokens(ctx, userID, nowMs)
+	err = s.repo.RevokeAllUserRefreshTokens(ctx, userID, nowMs)
+	s.purgeRefreshGraceForUser(userID)
+	return err
 }
 
 // CreateInvite creates an invite code for actor (must be system admin).
