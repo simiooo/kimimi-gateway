@@ -20,8 +20,8 @@ Kimi CLI 远程协同网关（Go Sidecar）。它连接运行在宿主机上的�
 kimi web --port 58627 &
 
 # 2. 从 GitHub Releases 下载对应架构 tar.gz 与 SHA256SUMS.txt 后解压校验
-#    Linux amd64 示例（VERSION 可用最新 Release 版本号，例如 0.2.0-alpha.1）：
-VERSION=0.2.0-alpha.1
+#    Linux amd64 示例（VERSION 可用最新 Release 版本号，例如 0.2.0-alpha.2）：
+VERSION=0.2.0-alpha.2
 curl -fLO "https://github.com/simiooo/kimimi-gateway/releases/download/v${VERSION}/kimimi-gateway_${VERSION}_linux_amd64.tar.gz"
 curl -fLO "https://github.com/simiooo/kimimi-gateway/releases/download/v${VERSION}/SHA256SUMS.txt"
 sha256sum -c SHA256SUMS.txt --ignore-missing   # 先校验 tar.gz 压缩包本身一致
@@ -37,28 +37,40 @@ systemctl --user daemon-reload
 systemctl --user enable --now kimimi-gateway
 loginctl enable-linger "$USER"   # 退出 SSH 后仍保持运行
 
-# 4. 验证云原生探针与服务信息
+# 4. 验证云原生探针与服务信息（默认 listen_addr 为 0.0.0.0:18800，本机用回环访问）
 curl -fsS http://127.0.0.1:18800/healthz    # Liveness 存活探针 -> 200
 curl -fsS http://127.0.0.1:18800/readyz     # Readiness 就绪探针（含真实 DB ping 与迁移检查）-> 200
 curl -fsS http://127.0.0.1:18800/metrics | head   # Prometheus 指标
 curl -fsS http://127.0.0.1:18800/api/v1/gateway/info
+curl -fsS http://127.0.0.1:18800/api/v1/auth/bootstrap-status  # 公开接口：{"code":0,"msg":"ok","data":{"needs_bootstrap":true}}
 
-# 5. 首次初始化管理员（首次启动且 users 表为空时自动生成一次性 bootstrap token）
+# 5. 首次初始化管理员（首次启动且 users 表为空时自动生成一次性初始化码）
+#    serve 启动后 stdout 会打印干净的中文启动信息卡（日常日志都走 stderr）：
+#    - 「初始化码：XXXX-XXXX」8 位短码（不区分大小写，可不带短横线）
+#    - 终端二维码，内容为 kimiapp://bootstrap?url=<网关地址>&token=<初始化码>
+#      手机相机或本 App 扫码可直接进入初始化并自动填好地址与初始化码；
+#      也可手输短码，或读取文件（旧版 64 位长 token 文件仍兼容）：
 cat ~/.kimimi-gateway/bootstrap_token   # config.example.yaml 默认 data_dir 为 ~/.kimimi-gateway
 curl -fsS -X POST http://127.0.0.1:18800/api/v1/auth/bootstrap \
   -H 'Content-Type: application/json' \
-  -d '{"token":"<上一步读到的token>","username":"admin","password":"<强密码至少8位>"}'
-# bootstrap 成功后 token 文件自动删除，bootstrap 接口永久关闭返回 404
+  -d '{"token":"<上一步的初始化码>","username":"admin","password":"<强密码至少8位>"}'
+# bootstrap 成功后初始化码文件自动删除，bootstrap 接口永久关闭返回 404，
+# 再查 bootstrap-status 返回 needs_bootstrap:false
 
 # 6. 登录拿 token 验证
 curl -fsS -X POST http://127.0.0.1:18800/api/v1/auth/login \
   -H 'Content-Type: application/json' \
   -d '{"username":"admin","password":"<强密码>"}'
+
+# 7. 需要手机/平板通过邀请加入时，生成一次性配对邀请（默认人类可读配对卡 + 终端二维码）
+~/.local/bin/kimimi-gateway pair --config ~/.config/kimimi-gateway/config.yaml
+# 输出包含手机连接地址、kimiapp://invite?url=...&code=... 完整邀请链接、有效期/次数与终端二维码；
+# 脚本需要机读时加 --json（保持 pair_url/code/expires_at_ms 等 JSON 字段不变）
 ```
 
-然后在手机/平板安装 `kimimi-client`（见客户端仓库 Release），在 App 中添加主机填 Gateway 地址和你的账号即可。
+然后在手机/平板安装 `kimimi-client`（见客户端仓库 Release）：首次启动场景直接扫码或手输初始化码完成管理员初始化；之后用 `pair` 生成的二维码「扫码连接」，或手动添加主机填 Gateway 地址和你的账号即可。
 
-**远程访问安全建议**：Gateway 默认只监听 `127.0.0.1:18800`。手机跨设备访问优先用局域网监听（在防火墙可信网段配置 `listen_addr: "0.0.0.0:18800"`）或 HTTPS 反代（Nginx/Caddy/frp 套 TLS）；临时远程可用 SSH 隧道 `ssh -N -L 18800:127.0.0.1:18800 user@host`。**绝不把上游 `kimi web` 的 58627 端口直接暴露到公网**。
+**监听与远程访问安全建议**：Gateway 默认监听 `0.0.0.0:18800`，供同一局域网内手机直接连接（Gateway 自带账号/JWT 鉴权、登录与 bootstrap 失败冷却限流）。请只在可信局域网使用；公网访问务必走 HTTPS 反代（Nginx/Caddy/frp 套 TLS）或临时 SSH 隧道 `ssh -N -L 18800:127.0.0.1:18800 user@host`，不要在公网裸 HTTP 暴露。只想本机访问时把配置改回 `listen_addr: "127.0.0.1:18800"`。**上游 `kimi web`（58627）始终只绑 `127.0.0.1`，绝不暴露到公网**。
 
 ---
 
@@ -71,6 +83,7 @@ curl -fsS -X POST http://127.0.0.1:18800/api/v1/auth/login \
 | `GET /healthz` | Liveness 存活探针 | 进程存活即返回 `200 {"status":"ok"}`；用于存活检查/重启判定 |
 | `GET /readyz` | Readiness 就绪探针 | 数据库 `PingContext` 与迁移完成才返回 `200 {"status":"ready"}`；数据库不可达返回 `503` |
 | `GET /metrics` | Prometheus 指标 | 标准文本格式：Go 运行时与进程指标 + `kimimi_gateway_http_requests_total`、`kimimi_gateway_http_request_duration_seconds` |
+| `GET /api/v1/auth/bootstrap-status` | 公开初始化状态接口 | 无需 JWT；`users` 表为空返回 `{"code":0,"msg":"ok","data":{"needs_bootstrap":true}}`，已初始化后为 `false`；客户端据此决定是否展示首次初始化页 |
 | `sd_notify` | systemd 通知 | 监听就绪后发送 `READY=1`；退出前发送 `STOPPING=1`；配置了 `WATCHDOG_USEC`（unit `WatchdogSec=`）时按半周期自动发送 `WATCHDOG=1` 心跳 |
 | 进程自愈 | 退出码与锁 | 数据目录 `flock` 单实例防双开；崩溃由 systemd `Restart=always`、launchd `KeepAlive` 或 Docker `restart` 自动拉起 |
 
@@ -91,7 +104,7 @@ loginctl enable-linger "$USER"
 systemctl --user is-enabled kimimi-gateway   # 期望 enabled
 systemctl --user is-active kimimi-gateway    # 期望 active
 curl -fsS http://127.0.0.1:18800/readyz
-journalctl --user -u kimimi-gateway -f       # 查看日志
+journalctl --user -u kimimi-gateway -f       # 查看日常日志（日志走 stderr；首次启动信息卡在上次启动的 stdout 记录中）
 ```
 
 升级：先备份 `<data_dir>` 数据库目录 → 替换 `~/.local/bin/kimimi-gateway` → `systemctl --user restart kimimi-gateway`（二进制启动自动执行版本化 SQL 迁移）→ 检查 `/readyz`。
@@ -213,7 +226,7 @@ readinessProbe:
 ### 第 3 步：安装二进制与配置文件
 1. 安装二进制到 `~/.local/bin/kimimi-gateway`（`chmod 0755`）。
 2. 配置目录 `~/.config/kimimi-gateway/`，默认配置 `~/.config/kimimi-gateway/config.yaml` 权限设 `0600`；确认字段：
-   - `server.listen_addr`：默认 `127.0.0.1:18800`（若我需要手机经局域网直连且我明确同意开放局域网，再改为 `0.0.0.0:18800` 并提醒我配防火墙；公网场景必须走 HTTPS 反代或隧道，绝不裸 HTTP 暴露公网）；
+   - `server.listen_addr`：默认 `0.0.0.0:18800`（监听局域网供手机连接，Gateway 自带账号/JWT 鉴权与失败限流；请提醒我只在可信局域网使用并配置防火墙，公网场景必须走 HTTPS 反代或隧道，绝不裸 HTTP 暴露公网；若我明确只要本机访问，再改为 `127.0.0.1:18800`）；
    - `upstream.base_url`：填 `http://127.0.0.1:58627`（与第 1 步 `kimi web` 端口一致）；
    - `tenancy.unclaimed_policy`：**保持默认 `admin_only`**（防止其他成员看到宿主机上 TUI 创建的私人会话），除非我明确要求单人开放。
 3. 运行 `~/.local/bin/kimimi-gateway version` 确认二进制能正常执行。
@@ -238,14 +251,14 @@ readinessProbe:
 1. `curl -fsS http://127.0.0.1:18800/healthz` 必须返回 200；
 2. `curl -fsS http://127.0.0.1:18800/readyz` 必须返回 200（若返回 503 查看数据库或数据目录权限日志修复到 200）；
 3. `curl -fsS http://127.0.0.1:18800/metrics` 必须返回 200 且包含 `kimimi_gateway_http_requests_total`；
-4. 记录 `curl -fsS http://127.0.0.1:18800/api/v1/gateway/info` 返回的 `gateway_instance_id`（不要把 token 当 URL 参数传）；
+4. 记录 `curl -fsS http://127.0.0.1:18800/api/v1/gateway/info` 返回的 `gateway_instance_id`（不要把 token 当 URL 参数传），并确认公开接口 `curl -fsS http://127.0.0.1:18800/api/v1/auth/bootstrap-status` 返回 `needs_bootstrap` 字段；
 5. 验证进程自愈（可选但推荐）：在确认非生产数据环境后 `kill` 一次进程（或触发一次重启），验证 `systemd`/`launchd` 能自动把它拉起并重新通过 `/readyz`。
 
 ### 第 6 步：初始化首个管理员并交给我接入信息
-1. 首次启动若 `users` 表为空，Gateway 会在 `<data_dir>`（配置里的 `server.data_dir`，`config.example.yaml` 中为 `~/.kimimi-gateway`）生成一次性文件 `bootstrap_token`（权限 0600）。请**在本地用命令读取**该 token 并调用 `POST http://127.0.0.1:18800/api/v1/auth/bootstrap`（body：`{"token":"...","username":"<我建议的用户名>","password":"<随机强密码>"}`）创建首个 admin——**不要把 token 或密码明文打印在聊天回复里**，而是把生成的账号初始密码通过安全方式单独告诉我（或提示我自己查看本地文件设置密码）。成功后 `bootstrap_token` 文件会自动删除，`POST /api/v1/auth/bootstrap` 会返回 404（这是正常的安全设计）。
+1. 首次启动若 `users` 表为空，`serve` 的 stdout 启动信息卡会打印一次性初始化码（`XXXX-XXXX` 8 位短码，不区分大小写可不带短横线）与终端二维码（内容 `kimiapp://bootstrap?url=<网关地址>&token=<初始化码>`，可用手机相机或 App 扫码自动填入），同时 `<data_dir>`（`config.example.yaml` 默认 `~/.kimimi-gateway`）会保存一次性文件 `bootstrap_token`（权限 0600，内容为同一初始化码；存量旧长 token 文件仍兼容）。日常日志走 stderr（`journalctl --user -u kimimi-gateway -f` 查看）。请先确认 `GET /api/v1/auth/bootstrap-status` 返回 `needs_bootstrap:true`，再**在本地读取初始化码**并调用 `POST http://127.0.0.1:18800/api/v1/auth/bootstrap`（body：`{"token":"<初始化码>","username":"<我建议的用户名>","password":"<随机强密码>"}`）创建首个 admin——**不要把初始化码或密码明文打印在聊天回复里**，而是把生成的账号初始密码通过安全方式单独告诉我（或提示我自己查看本地文件设置密码）。成功后 `bootstrap_token` 文件会自动删除，`POST /api/v1/auth/bootstrap` 返回 404（正常安全设计），`bootstrap-status` 变为 `needs_bootstrap:false`。
 2. 测试一次 `POST /api/v1/auth/login` 能拿到 `access_token`（只验证 HTTP 200 与 JSON 结构，不要在日志里回显完整 token）。
-3. 如果需要我手机扫码添加主机，Gateway 支持配置好后告诉我 App 里应填写的 Gateway 地址（局域网 IP:18800 / HTTPS 域名 / SSH 隧道 `127.0.0.1:18800`）。
-4. 最后给我一个**简明总结**：① 自启动服务名称与查看/重启命令；② 三个云原生探针与 `/metrics` 的访问结果；③ `gateway_instance_id`；④ App 里添加 Host 时应填写的地址和登录方式；⑤ 升级和备份数据目录的方法。
+3. 如果我需要手机扫码加入：首次初始化时直接扫启动卡上的初始化二维码即可；已初始化后运行 `kimimi-gateway pair --config ~/.config/kimimi-gateway/config.yaml` 生成一次性配对邀请（默认输出人类可读中文配对卡 + 终端二维码，含手机连接地址、`kimiapp://invite?url=...&code=...` 邀请链接、有效期与可用次数；未传 `--url` 时会按配置 `listen_addr` 自动解析主可达局域网地址，若只监听回环会提示改 `0.0.0.0:18800`）。**如果你的脚本要解析 `pair` 输出 JSON，必须加 `--json`**（保持 `pair_url`/`code`/`expires_at_ms` 等机读字段）；并告诉我 App 里应填写的 Gateway 地址（局域网 IP:18800 / HTTPS 域名 / SSH 隧道 `127.0.0.1:18800`）。
+4. 最后给我一个**简明总结**：① 自启动服务名称与查看/重启命令；② 三个云原生探针、`/metrics` 与 `/api/v1/auth/bootstrap-status` 的访问结果；③ `gateway_instance_id`；④ App 里添加 Host 时应填写的地址和登录方式；⑤ 升级和备份数据目录的方法。
 
 ## 安全红线（必须遵守）
 - 不在聊天回复、公开日志、命令行 `ps` 可见参数里泄露 `bootstrap_token`、密码、JWT、`server.token` 或私钥；
@@ -260,7 +273,7 @@ readinessProbe:
 ## 四、配置与本地源码构建
 
 配置参考 `deploy/config.example.yaml`。常用配置键：
-- `server.listen_addr` / `server.data_dir` / `server.trusted_proxies`
+- `server.listen_addr`（默认 `0.0.0.0:18800`，局域网可达；上游 `kimi web` 仍只绑 `127.0.0.1`）/ `server.data_dir` / `server.trusted_proxies`
 - `database.driver`（默认 `sqlite` 纯 Go 无 CGO；预留 `postgres`）
 - `upstream.base_url`（默认 `http://127.0.0.1:58627`）与 `upstream.ws_shards`
 - `upstream.home_dir`（可选：上游 Kimi home 目录用于定位 `server.token`；留空时依次看 `KIMI_CODE_HOME` 环境变量、`~/.kimi-code`）
@@ -282,9 +295,9 @@ make build && make test && make test-race
 
 | 子命令 | 用途与示例 |
 | --- | --- |
-| `serve --config <yaml>` | 启动完整网关（`server.listen_addr` 支持 `127.0.0.1:0` 随机端口；启动后把真实监听 URL 写入 `<data_dir>/gateway_endpoint`，内部 Hook 回环地址写入 `<data_dir>/gateway_internal_endpoint`） |
+| `serve --config <yaml>` | 启动完整网关（默认 `listen_addr: 0.0.0.0:18800` 供局域网手机连接，支持 `127.0.0.1:0` 随机端口；stdout 打印干净的中文启动信息卡：手机/LAN 可达地址、探针路径、首次初始化 8 位短码与 `kimiapp://bootstrap?...` 终端二维码；日常日志全部走 stderr。启动后把主可达 URL 写入 `<data_dir>/gateway_endpoint`，内部 Hook 回环地址写入 `<data_dir>/gateway_internal_endpoint`） |
 | `create-admin --config <yaml> --username <u> [--password <p>]` | 在本地数据库创建系统管理员；也可用环境变量 `KIMI_GATEWAY_ADMIN_PASSWORD` 传密码避免命令行暴露；同名 admin 已存在时幂等成功 |
-| `pair --config <yaml> [--url <外部网关URL>] [--ttl 15m]` | 生成一次性配对邀请（输出 JSON：`pair_url`（`kimiapp://invite?url=...&code=...` 格式，可直接给手机 App 导入/扫码）、`code`、`expires_at_ms`） |
+| `pair --config <yaml> [--url <外部网关URL>] [--ttl 15m] [--max-uses 1] [--json]` | 生成一次性配对邀请：默认 stdout 输出人类可读中文配对卡（手机连接地址、`kimiapp://invite?url=...&code=...` 完整邀请链接、有效期与可用次数、终端二维码及扫码提示）；未传 `--url` 时按配置 `listen_addr` 自动解析主可达局域网地址（仅监听回环会提示）。加 `--json` 输出原有机读 JSON（`pair_url`、`code`、`base_url`、`expires_at_ms` 等字段不变） |
 | `hook-relay [--data-dir <dir>]` | 上游 CLI Hook 子进程入口：读取 stdin Hook JSON，带 `X-Kimimi-Hook-Secret` 转发给本机回环内部端点并限时 800ms fail-open 退出 0（不打印密钥） |
 | `version` | 打印网关版本号 |
 

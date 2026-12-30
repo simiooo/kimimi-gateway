@@ -9,13 +9,31 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/simiooo/kimimi-gateway/internal/config"
 )
 
-func startTestServe(t *testing.T, cfg config.Config) (baseURL string, cancel context.CancelFunc, done <-chan error) {
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func startTestServe(t *testing.T, cfg config.Config, stdout io.Writer) (string, context.CancelFunc, <-chan error) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -26,7 +44,7 @@ func startTestServe(t *testing.T, cfg config.Config) (baseURL string, cancel con
 
 	ctx, cancelFn := context.WithCancel(context.Background())
 	ch := make(chan error, 1)
-	go func() { ch <- runServe(ctx, cfg) }()
+	go func() { ch <- runServe(ctx, cfg, "", stdout) }()
 
 	client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 2 * time.Second}
 	deadline := time.Now().Add(10 * time.Second)
@@ -57,7 +75,8 @@ func TestServeProbesMetricsAuthAndLock(t *testing.T) {
 		t.Fatalf("write temp server token: %v", err)
 	}
 
-	baseURL, cancel, done := startTestServe(t, cfg)
+	var card lockedBuffer
+	baseURL, cancel, done := startTestServe(t, cfg, &card)
 	client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 3 * time.Second}
 
 	getBody := func(path string) (int, string) {
@@ -86,6 +105,10 @@ func TestServeProbesMetricsAuthAndLock(t *testing.T) {
 	if st != http.StatusOK || !strings.Contains(body, "gateway_instance_id") {
 		t.Fatalf("gateway/info: %d %s", st, body)
 	}
+	st, body = getBody("/api/v1/auth/bootstrap-status")
+	if st != http.StatusOK || !strings.Contains(body, `"needs_bootstrap":true`) {
+		t.Fatalf("bootstrap-status before bootstrap: %d %s", st, body)
+	}
 	// Verify auth routes are mounted (POST /api/v1/auth/login wrong creds returns 401 envelope not 404)
 	resp, err := client.Post(baseURL+"/api/v1/auth/login", "application/json", bytes.NewBufferString(`{"username":"nobody","password":"wrongpass"}`))
 	if err != nil {
@@ -102,7 +125,7 @@ func TestServeProbesMetricsAuthAndLock(t *testing.T) {
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	cfg2.Server.ListenAddr = ln.Addr().String()
 	_ = ln.Close()
-	err = runServe(context.Background(), cfg2)
+	err = runServe(context.Background(), cfg2, "", io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "lock") {
 		t.Fatalf("expected second instance on same data dir to fail on flock, got %v", err)
 	}
@@ -113,6 +136,19 @@ func TestServeProbesMetricsAuthAndLock(t *testing.T) {
 		if err != nil || fi.Mode().Perm() != 0o600 {
 			t.Fatalf("expected 0600 file %s, fi=%v err=%v", name, fi, err)
 		}
+	}
+
+	cardText := card.String()
+	for _, want := range []string{"kimimi-gateway 已启动", "初始化码：", baseURL, "/healthz", "/readyz", "/metrics"} {
+		if !strings.Contains(cardText, want) {
+			t.Fatalf("startup card missing %q", want)
+		}
+	}
+	if !strings.ContainsAny(cardText, "█▀▄") {
+		t.Fatal("startup card missing terminal QR code")
+	}
+	if strings.Contains(cardText, "level=INFO") {
+		t.Fatal("startup stdout card must not contain slog log lines")
 	}
 
 	cancel()

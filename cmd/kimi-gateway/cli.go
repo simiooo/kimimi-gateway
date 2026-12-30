@@ -20,6 +20,7 @@ import (
 
 	"github.com/simiooo/kimimi-gateway/internal/auth"
 	"github.com/simiooo/kimimi-gateway/internal/config"
+	"github.com/simiooo/kimimi-gateway/internal/httpapi"
 	"github.com/simiooo/kimimi-gateway/internal/store"
 	"github.com/simiooo/kimimi-gateway/internal/tenancy"
 )
@@ -148,6 +149,8 @@ type pairResult struct {
 	SystemRole  string `json:"system_role"`
 	MaxUses     int    `json:"max_uses"`
 	ExpiresAtMs int64  `json:"expires_at_ms"`
+
+	LoopbackOnly bool `json:"-"`
 }
 
 func createPairInvite(ctx context.Context, opt pairOptions) (*pairResult, error) {
@@ -190,8 +193,10 @@ func createPairInvite(ctx context.Context, opt pairOptions) (*pairResult, error)
 	}
 
 	baseURL := strings.TrimSpace(opt.URL)
+	loopbackOnly := false
 	if baseURL == "" {
 		baseURL = defaultGatewayBaseURL(cfg.Server.ListenAddr)
+		loopbackOnly = isLoopbackListenAddr(cfg.Server.ListenAddr)
 	}
 	secret := loadOrRandomSecret(cfg.Auth.SigningSecretFile, dataDir)
 	tokens, err := auth.NewTokenService(secret, auth.WithAccessTTL(cfg.Auth.AccessTokenTTL), auth.WithRefreshTTL(cfg.Auth.RefreshTokenTTL))
@@ -215,29 +220,40 @@ func createPairInvite(ctx context.Context, opt pairOptions) (*pairResult, error)
 		return nil, fmt.Errorf("create invite: %w", err)
 	}
 	return &pairResult{
-		InviteID:    inv.ID,
-		PairURL:     inviteURL,
-		Code:        plainCode,
-		BaseURL:     baseURL,
-		SystemRole:  inv.SystemRole,
-		MaxUses:     inv.MaxUses,
-		ExpiresAtMs: inv.ExpiresAtMs,
+		InviteID:     inv.ID,
+		PairURL:      inviteURL,
+		Code:         plainCode,
+		BaseURL:      baseURL,
+		SystemRole:   inv.SystemRole,
+		MaxUses:      inv.MaxUses,
+		ExpiresAtMs:  inv.ExpiresAtMs,
+		LoopbackOnly: loopbackOnly,
 	}, nil
 }
 
 func defaultGatewayBaseURL(listenAddr string) string {
 	addr := strings.TrimSpace(listenAddr)
 	if addr == "" {
-		addr = "127.0.0.1:18800"
+		addr = "0.0.0.0:18800"
 	}
-	host, port, err := net.SplitHostPort(addr)
-	if err == nil {
-		if host == "" || host == "0.0.0.0" || host == "::" {
-			host = "127.0.0.1"
-		}
-		return "http://" + net.JoinHostPort(host, port)
+	addrs := httpapi.ResolveAdvertisedAddresses(addr)
+	if addrs.PrimaryURL != "" {
+		return addrs.PrimaryURL
 	}
 	return "http://" + addr
+}
+
+func isLoopbackListenAddr(listenAddr string) bool {
+	addr := strings.TrimSpace(listenAddr)
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func isTerminalReader(r io.Reader) bool {
@@ -288,6 +304,7 @@ func runPairCLI(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	gatewayURL := fs.String("url", "", "external gateway base URL embedded in the invite link")
 	ttl := fs.Duration("ttl", 15*time.Minute, "invite validity duration")
 	maxUses := fs.Int("max-uses", 1, "max invite uses")
+	jsonOut := fs.Bool("json", false, "output machine-readable JSON instead of the human-readable card")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -301,6 +318,10 @@ func runPairCLI(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	if err != nil {
 		fmt.Fprintln(stderr, "pair error:", err)
 		return 1
+	}
+	if !*jsonOut {
+		writePairCard(stdout, res, *ttl)
+		return 0
 	}
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")

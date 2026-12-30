@@ -1,0 +1,146 @@
+package httpapi
+
+import (
+	"context"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestResolveAdvertisedAddressesWildcardOrderingAndFiltering(t *testing.T) {
+	addrs := []net.Addr{
+		&net.IPNet{IP: net.ParseIP("127.0.0.1"), Mask: net.CIDRMask(8, 32)},
+		&net.IPNet{IP: net.ParseIP("169.254.10.20"), Mask: net.CIDRMask(16, 32)},
+		&net.IPNet{IP: net.ParseIP("198.18.0.1"), Mask: net.CIDRMask(15, 32)},
+		&net.IPNet{IP: net.ParseIP("198.19.5.5"), Mask: net.CIDRMask(15, 32)},
+		&net.IPNet{IP: net.ParseIP("172.17.0.1"), Mask: net.CIDRMask(16, 32)},
+		&net.IPNet{IP: net.ParseIP("10.0.0.8"), Mask: net.CIDRMask(8, 32)},
+		&net.IPNet{IP: net.ParseIP("192.168.31.47"), Mask: net.CIDRMask(24, 32)},
+		&net.IPNet{IP: net.ParseIP("192.168.31.47"), Mask: net.CIDRMask(24, 32)},
+		&net.IPNet{IP: net.ParseIP("fe80::1"), Mask: net.CIDRMask(64, 128)},
+	}
+	lister := func() ([]net.Addr, error) { return addrs, nil }
+
+	for _, bind := range []string{"0.0.0.0:18800", "[::]:18800", ":18800"} {
+		got := resolveAdvertisedAddresses(bind, lister)
+		if got.LoopbackURL != "http://127.0.0.1:18800" || got.LocalURL != "http://127.0.0.1:18800" {
+			t.Fatalf("%s: loopback/local = %q/%q", bind, got.LoopbackURL, got.LocalURL)
+		}
+		wantLAN := []string{
+			"http://192.168.31.47:18800",
+			"http://10.0.0.8:18800",
+			"http://172.17.0.1:18800",
+		}
+		if strings.Join(got.LANURLs, ",") != strings.Join(wantLAN, ",") {
+			t.Fatalf("%s: LANURLs = %v, want %v", bind, got.LANURLs, wantLAN)
+		}
+		if got.PrimaryURL != wantLAN[0] {
+			t.Fatalf("%s: primary = %q, want %q", bind, got.PrimaryURL, wantLAN[0])
+		}
+	}
+}
+
+func TestResolveAdvertisedAddressesNoLANFallsBackToLoopback(t *testing.T) {
+	empty := func() ([]net.Addr, error) {
+		return []net.Addr{&net.IPNet{IP: net.ParseIP("169.254.1.2"), Mask: net.CIDRMask(16, 32)}}, nil
+	}
+	got := resolveAdvertisedAddresses("0.0.0.0:18800", empty)
+	if len(got.LANURLs) != 0 {
+		t.Fatalf("expected no LAN URLs, got %v", got.LANURLs)
+	}
+	if got.PrimaryURL != "http://127.0.0.1:18800" || got.LocalURL != "http://127.0.0.1:18800" {
+		t.Fatalf("unexpected fallback: %+v", got)
+	}
+}
+
+func TestResolveAdvertisedAddressesSpecificAndLoopback(t *testing.T) {
+	unused := func() ([]net.Addr, error) {
+		t.Fatal("interface lister must not be called for specific binds")
+		return nil, nil
+	}
+	specific := resolveAdvertisedAddresses("192.168.1.5:18800", unused)
+	if specific.PrimaryURL != "http://192.168.1.5:18800" || specific.LocalURL != "http://192.168.1.5:18800" {
+		t.Fatalf("specific primary/local = %q/%q", specific.PrimaryURL, specific.LocalURL)
+	}
+	if specific.LoopbackURL != "" {
+		t.Fatalf("expected empty loopback for non-loopback bind, got %q", specific.LoopbackURL)
+	}
+	if len(specific.LANURLs) != 1 || specific.LANURLs[0] != "http://192.168.1.5:18800" {
+		t.Fatalf("specific LANURLs = %v", specific.LANURLs)
+	}
+
+	loop := resolveAdvertisedAddresses("127.0.0.1:18800", unused)
+	if loop.PrimaryURL != "http://127.0.0.1:18800" || loop.LocalURL != "http://127.0.0.1:18800" || len(loop.LANURLs) != 0 {
+		t.Fatalf("loopback resolution: %+v", loop)
+	}
+	v6 := resolveAdvertisedAddresses("[::1]:18800", unused)
+	if v6.PrimaryURL != "http://[::1]:18800" {
+		t.Fatalf("ipv6 loopback primary = %q", v6.PrimaryURL)
+	}
+}
+
+func TestAppOnListeningStartupSummary(t *testing.T) {
+	fake := fakeUpstreamServer(t)
+	cfg := newTestConfig(t, fake.URL)
+	cfg.Server.ListenAddr = "127.0.0.1:0"
+
+	gotCh := make(chan StartupSummary, 1)
+	app, err := NewApp(context.Background(), cfg, WithOnListening(func(s StartupSummary) {
+		gotCh <- s
+	}))
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- app.ListenAndServe(runCtx) }()
+
+	var summary StartupSummary
+	select {
+	case summary = <-gotCh:
+	case err := <-done:
+		t.Fatalf("ListenAndServe exited early: %v", err)
+	case <-time.After(10 * time.Second):
+		cancel()
+		t.Fatal("startup summary callback not invoked")
+	}
+	if !summary.NeedsBootstrap {
+		t.Fatal("expected NeedsBootstrap=true for a fresh data dir")
+	}
+	if !strings.HasPrefix(summary.Version, "") || summary.Version == "" {
+		t.Fatal("startup summary missing version")
+	}
+	raw, err := os.ReadFile(filepath.Join(cfg.Server.DataDir, "bootstrap_token"))
+	if err != nil {
+		t.Fatalf("read bootstrap token: %v", err)
+	}
+	if summary.BootstrapCode == "" || summary.BootstrapCode != strings.TrimSpace(string(raw)) {
+		t.Fatal("startup summary bootstrap code does not match token file")
+	}
+	if summary.PrimaryURL != app.BaseURL() || summary.LoopbackURL != app.BaseURL() {
+		t.Fatalf("summary urls = %q/%q base=%q", summary.PrimaryURL, summary.LoopbackURL, app.BaseURL())
+	}
+	if app.PrimaryAdvertisedURL() != app.BaseURL() {
+		t.Fatalf("PrimaryAdvertisedURL = %q want %q", app.PrimaryAdvertisedURL(), app.BaseURL())
+	}
+	if summary.BindAddr != strings.TrimPrefix(app.BaseURL(), "http://") {
+		t.Fatalf("BindAddr = %q base = %q", summary.BindAddr, app.BaseURL())
+	}
+	endpoint, err := os.ReadFile(filepath.Join(cfg.Server.DataDir, gatewayEndpointFilename))
+	if err != nil || strings.TrimSpace(string(endpoint)) != app.PrimaryAdvertisedURL() {
+		t.Fatalf("gateway_endpoint = %q err=%v", string(endpoint), err)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ListenAndServe: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("ListenAndServe did not stop")
+	}
+}

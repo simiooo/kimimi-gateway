@@ -1,0 +1,186 @@
+package httpapi
+
+import (
+	"bytes"
+	"net"
+	"sort"
+	"strings"
+)
+
+// interfaceAddrLister returns the host's interface addresses. It is injectable
+// so URL resolution can be tested deterministically.
+type interfaceAddrLister func() ([]net.Addr, error)
+
+// AdvertisedAddresses describes the URLs reachable for a bound listen address.
+type AdvertisedAddresses struct {
+	// BindAddr is the actual bound socket address.
+	BindAddr string
+	// LocalURL is the best URL for same-host requests (loopback when bound to
+	// a wildcard address).
+	LocalURL string
+	// LoopbackURL is the loopback URL when the listener accepts loopback
+	// connections; empty when bound exclusively to a non-loopback IP.
+	LoopbackURL string
+	// LANURLs are reachable non-loopback IPv4 URLs (only for wildcard binds).
+	LANURLs []string
+	// PrimaryURL is the URL advertised to phones (first LAN URL, otherwise
+	// LocalURL).
+	PrimaryURL string
+}
+
+// ResolveAdvertisedAddresses resolves reachable URLs for a listen address such
+// as "0.0.0.0:18800", "[::]:18800", "127.0.0.1:18800" or "192.168.1.5:18800".
+// Ties into the CLI `pair` command and the startup card.
+func ResolveAdvertisedAddresses(bindAddr string) AdvertisedAddresses {
+	return resolveAdvertisedAddresses(bindAddr, defaultInterfaceAddrs)
+}
+
+func resolveAdvertisedAddresses(bindAddr string, list interfaceAddrLister) AdvertisedAddresses {
+	out := AdvertisedAddresses{BindAddr: bindAddr}
+	host, port, err := net.SplitHostPort(strings.TrimSpace(bindAddr))
+	if err != nil {
+		out.LocalURL = "http://" + strings.TrimSpace(bindAddr)
+		out.PrimaryURL = out.LocalURL
+		return out
+	}
+	loopbackURL := "http://" + net.JoinHostPort("127.0.0.1", port)
+	out.LoopbackURL = loopbackURL
+
+	if isWildcardHost(host) {
+		out.LocalURL = loopbackURL
+		if list != nil {
+			addrs, lerr := list()
+			if lerr == nil {
+				out.LANURLs = lanURLsFromAddrs(port, addrs)
+			}
+		}
+		out.PrimaryURL = loopbackURL
+		if len(out.LANURLs) > 0 {
+			out.PrimaryURL = out.LANURLs[0]
+		}
+		return out
+	}
+
+	ip := net.ParseIP(host)
+	if strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback()) {
+		if strings.EqualFold(host, "localhost") {
+			out.LoopbackURL = loopbackURL
+		} else {
+			out.LoopbackURL = "http://" + net.JoinHostPort(host, port)
+		}
+		out.LocalURL = out.LoopbackURL
+		out.PrimaryURL = out.LoopbackURL
+		return out
+	}
+
+	boundURL := "http://" + net.JoinHostPort(host, port)
+	out.LocalURL = boundURL
+	out.PrimaryURL = boundURL
+	out.LoopbackURL = ""
+	if ip != nil && ip.To4() != nil && isLANIP(ip.To4()) {
+		out.LANURLs = []string{boundURL}
+	}
+	return out
+}
+
+func isWildcardHost(host string) bool {
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsUnspecified()
+}
+
+func defaultInterfaceAddrs() ([]net.Addr, error) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	var out []net.Addr
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, aerr := iface.Addrs()
+		if aerr != nil {
+			continue
+		}
+		out = append(out, addrs...)
+	}
+	return out, nil
+}
+
+func lanURLsFromAddrs(port string, addrs []net.Addr) []string {
+	seen := make(map[string]struct{})
+	var ips []net.IP
+	for _, addr := range addrs {
+		ip := extractIPv4(addr)
+		if ip == nil || !isLANIP(ip) {
+			continue
+		}
+		key := ip.String()
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		ips = append(ips, ip)
+	}
+	sort.Slice(ips, func(i, j int) bool {
+		a, b := ips[i].To4(), ips[j].To4()
+		aHome := isPrivate192(a)
+		bHome := isPrivate192(b)
+		if aHome != bHome {
+			return aHome
+		}
+		return bytes.Compare(a, b) < 0
+	})
+	urls := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		urls = append(urls, "http://"+net.JoinHostPort(ip.String(), port))
+	}
+	return urls
+}
+
+func extractIPv4(addr net.Addr) net.IP {
+	var ip net.IP
+	switch v := addr.(type) {
+	case *net.IPNet:
+		ip = v.IP
+	case *net.IPAddr:
+		ip = v.IP
+	default:
+		if addr == nil {
+			return nil
+		}
+		host := addr.String()
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		if i := strings.IndexByte(host, '/'); i >= 0 {
+			host = host[:i]
+		}
+		ip = net.ParseIP(host)
+	}
+	if ip == nil {
+		return nil
+	}
+	return ip.To4()
+}
+
+func isLANIP(ip4 net.IP) bool {
+	if len(ip4) != net.IPv4len {
+		return false
+	}
+	if ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || ip4.IsUnspecified() || ip4.IsMulticast() {
+		return false
+	}
+	// Exclude fake-ip ranges used by transparent proxies (198.18.0.0/15).
+	if ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) {
+		return false
+	}
+	return true
+}
+
+func isPrivate192(ip4 net.IP) bool {
+	return len(ip4) == net.IPv4len && ip4[0] == 192 && ip4[1] == 168
+}

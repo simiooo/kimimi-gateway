@@ -58,7 +58,14 @@ func TestEnsureBootstrapTokenFile(t *testing.T) {
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err)
 	first := strings.TrimSpace(string(raw))
-	require.Len(t, first, 43) // 32 random bytes base64url
+	require.Len(t, first, 9) // XXXX-XXXX short code
+	require.Equal(t, byte('-'), first[4])
+	for i, r := range first {
+		if i == 4 {
+			continue
+		}
+		require.True(t, strings.ContainsRune(bootstrapAlphabet, r), "unexpected bootstrap code char %q", r)
+	}
 
 	// Second call must not overwrite the existing token.
 	created, err = svc.EnsureBootstrap(ctx, dir)

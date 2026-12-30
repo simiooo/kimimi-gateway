@@ -70,3 +70,12 @@ func (e *TooManyAttemptsError) Error() string { return ErrTooManyAttempts.Error(
 
 // Unwrap allows errors.Is(err, ErrTooManyAttempts).
 func (e *TooManyAttemptsError) Unwrap() error { return ErrTooManyAttempts }
+
+// BootstrapRateLimitedError is returned while the bootstrap endpoint is in a
+// failure cooldown. It is separate from TooManyAttemptsError so the HTTP layer
+// can report a bootstrap-specific reason without exposing internals.
+type BootstrapRateLimitedError struct {
+	RetryAfter time.Duration
+}
+
+func (e *BootstrapRateLimitedError) Error() string { return "auth: too many bootstrap attempts" }

@@ -810,6 +810,24 @@ type BootstrapRequest struct {
 	Username string `json:"username"`
 }
 
+// BootstrapStatus defines model for BootstrapStatus.
+type BootstrapStatus struct {
+	// NeedsBootstrap users 表为空（尚未初始化管理员）时为 true
+	NeedsBootstrap bool `json:"needs_bootstrap"`
+}
+
+// BootstrapStatusResponse defines model for BootstrapStatusResponse.
+type BootstrapStatusResponse struct {
+	// Code 0 成功；上游业务错误透传上游数字码；Gateway 自产错误使用 42001..42013（见 GatewayErrorCode）。字符串语义标签放 details.reason。
+	Code int32            `json:"code"`
+	Data *BootstrapStatus `json:"data,omitempty"`
+
+	// Details 扩展调试上下文（如 reason、holder_name、decided_by 等）。
+	Details   *map[string]interface{} `json:"details,omitempty"`
+	Msg       string                  `json:"msg"`
+	RequestId string                  `json:"request_id"`
+}
+
 // BtwData defines model for BtwData.
 type BtwData struct {
 	AgentId   string  `json:"agent_id"`

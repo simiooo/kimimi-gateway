@@ -4,6 +4,9 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
+	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -28,6 +31,8 @@ func main() {
 		if err := fs.Parse(args); err != nil {
 			os.Exit(2)
 		}
+		log.SetOutput(os.Stderr)
+		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
 		cfg, err := config.Load(*cfgPath)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "load config:", err)
@@ -35,7 +40,7 @@ func main() {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		if err := runServe(ctx, cfg); err != nil {
+		if err := runServe(ctx, cfg, *cfgPath, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "serve error:", err)
 			os.Exit(1)
 		}
@@ -57,8 +62,10 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "usage: kimimi-gateway <serve|create-admin|pair|hook-relay|version> [flags]")
 }
 
-func runServe(ctx context.Context, cfg config.Config) error {
-	app, err := httpapi.NewApp(ctx, cfg)
+func runServe(ctx context.Context, cfg config.Config, configPath string, stdout io.Writer) error {
+	app, err := httpapi.NewApp(ctx, cfg, httpapi.WithOnListening(func(summary httpapi.StartupSummary) {
+		writeStartupCard(stdout, summary, configPath)
+	}))
 	if err != nil {
 		return err
 	}

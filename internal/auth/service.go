@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,14 +50,15 @@ func BuildInviteURL(baseURL, plainCode string) string {
 // Service orchestrates auth business logic on top of a Repository and a
 // TokenService. A clock can be injected for deterministic TTL/expiry tests.
 type Service struct {
-	repo           Repository
-	tokens         *TokenService
-	nowFunc        func() time.Time
-	passwordParams Params
-	dummyHash      string
-	limiter        *loginLimiter
-	inviteBaseURL  string
-	pairCodes      *PairCodeManager
+	repo             Repository
+	tokens           *TokenService
+	nowFunc          func() time.Time
+	passwordParams   Params
+	dummyHash        string
+	limiter          *loginLimiter
+	bootstrapLimiter *loginLimiter
+	inviteBaseURL    string
+	pairCodes        *PairCodeManager
 
 	mu              sync.Mutex
 	dataDir         string
@@ -145,6 +145,7 @@ func NewService(repo Repository, tokens *TokenService, opts ...ServiceOption) *S
 		s.dummyHash = dummy
 	}
 	s.limiter = newLoginLimiter(s.nowFunc, s.maxLoginFailures, s.loginCooldowns)
+	s.bootstrapLimiter = newLoginLimiter(s.nowFunc, s.maxLoginFailures, s.loginCooldowns)
 	if s.pairCodes == nil {
 		s.pairCodes = NewPairCodeManager(WithPairClock(s.nowFunc))
 	}
@@ -182,10 +183,11 @@ func (s *Service) bootstrapDataDir() string {
 	return s.dataDir
 }
 
-// EnsureBootstrap generates <dataDir>/bootstrap_token (32 random bytes,
-// base64url, mode 0600) only when the users table is empty and the file does
-// not already exist. It returns true when a new token file was created. The
-// caller should print the file path (never the token contents).
+// EnsureBootstrap generates <dataDir>/bootstrap_token (an XXXX-XXXX short code,
+// 40 bits of entropy, mode 0600) only when the users table is empty and the
+// file does not already exist. It returns true when a new token file was
+// created. The caller should print the code/path only to the local terminal
+// startup card (never to logs).
 func (s *Service) EnsureBootstrap(ctx context.Context, dataDir string) (bool, error) {
 	dataDir = strings.TrimSpace(dataDir)
 	if dataDir == "" {
@@ -211,7 +213,7 @@ func (s *Service) EnsureBootstrap(ctx context.Context, dataDir string) (bool, er
 	} else if !os.IsNotExist(err) {
 		return false, err
 	}
-	token, err := GenerateOpaqueToken(32)
+	token, err := GenerateBootstrapCode()
 	if err != nil {
 		return false, err
 	}
@@ -237,9 +239,25 @@ func (s *Service) EnsureBootstrap(ctx context.Context, dataDir string) (bool, er
 	return true, nil
 }
 
+// BootstrapStatus reports whether the first-admin bootstrap is still needed
+// (users table empty and bootstrap not yet closed).
+func (s *Service) BootstrapStatus(ctx context.Context) (bool, error) {
+	count, err := s.repo.CountUsers(ctx)
+	if err != nil {
+		return false, err
+	}
+	if count > 0 || s.isBootstrapClosed() {
+		return false, nil
+	}
+	return true, nil
+}
+
+const bootstrapLimiterKey = "bootstrap"
+
 // Bootstrap creates the first admin account using the one-time bootstrap
 // token. On success the token file is removed immediately and the bootstrap
 // route is permanently closed (subsequent calls return ErrBootstrapClosed).
+// Invalid token attempts are throttled with a progressive cooldown.
 func (s *Service) Bootstrap(ctx context.Context, token, username, password, deviceName string) (AuthSession, error) {
 	if s.isBootstrapClosed() {
 		return AuthSession{}, ErrBootstrapClosed
@@ -251,6 +269,9 @@ func (s *Service) Bootstrap(ctx context.Context, token, username, password, devi
 	if count > 0 {
 		s.markBootstrapClosed()
 		return AuthSession{}, ErrBootstrapClosed
+	}
+	if wait, blocked := s.bootstrapLimiter.check(bootstrapLimiterKey); blocked {
+		return AuthSession{}, &BootstrapRateLimitedError{RetryAfter: wait}
 	}
 	username, err = normalizeUsername(username)
 	if err != nil {
@@ -271,9 +292,8 @@ func (s *Service) Bootstrap(ctx context.Context, token, username, password, devi
 		}
 		return AuthSession{}, fmt.Errorf("auth: read bootstrap token: %w", err)
 	}
-	stored := strings.TrimSpace(string(raw))
-	provided := strings.TrimSpace(token)
-	if stored == "" || provided == "" || subtle.ConstantTimeCompare([]byte(stored), []byte(provided)) != 1 {
+	if !bootstrapTokenMatches(string(raw), token) {
+		s.bootstrapLimiter.recordFailure(bootstrapLimiterKey)
 		return AuthSession{}, ErrBootstrapTokenInvalid
 	}
 	hash, err := HashPassword(password, s.passwordParams)
@@ -298,6 +318,7 @@ func (s *Service) Bootstrap(ctx context.Context, token, username, password, devi
 		return AuthSession{}, err
 	}
 	s.markBootstrapClosed()
+	s.bootstrapLimiter.reset(bootstrapLimiterKey)
 	if err := os.Remove(tokenPath); err != nil && !os.IsNotExist(err) {
 		return AuthSession{}, fmt.Errorf("auth: remove bootstrap token: %w", err)
 	}

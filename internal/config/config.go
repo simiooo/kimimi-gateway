@@ -101,7 +101,7 @@ type SupervisorConfig struct {
 func Default() Config {
 	return Config{
 		Server: ServerConfig{
-			ListenAddr:      "127.0.0.1:18800",
+			ListenAddr:      "0.0.0.0:18800",
 			DataDir:         "~/.kimi-gateway",
 			TrustedProxies:  []string{"127.0.0.1/32"},
 			MaxRequestBytes: 210 << 20,
