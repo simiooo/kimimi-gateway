@@ -182,6 +182,7 @@ func (s *Service) UpdateUserForAdmin(ctx context.Context, actor tenancy.Principa
 		if err := s.repo.RevokeAllUserRefreshTokens(ctx, userID, nowMs); err != nil {
 			return nil, err
 		}
+		s.purgeRefreshGraceForUser(userID)
 	}
 	return updated, nil
 }
@@ -221,6 +222,7 @@ func (s *Service) ResetPasswordForAdmin(ctx context.Context, actor tenancy.Princ
 	if err := s.repo.RevokeAllUserRefreshTokens(ctx, userID, nowMs); err != nil {
 		return nil, err
 	}
+	s.purgeRefreshGraceForUser(userID)
 	updated, err := s.repo.GetUserByID(ctx, userID)
 	if err != nil {
 		return nil, err

@@ -498,7 +498,17 @@ func TestHTTPRefreshRotationAndReuse(t *testing.T) {
 	require.Equal(t, sess.User.UserID, sess2.User.UserID)
 	require.Equal(t, "Bearer", sess2.TokenType)
 
-	// Replaying the old refresh token triggers reuse detection.
+	// Replaying the old refresh token within the grace window is idempotent:
+	// the same rotated session is returned and nothing is revoked.
+	replay := env.do("POST", "/api/v1/auth/refresh", map[string]any{"refresh_token": sess.RefreshToken}, nil)
+	require.Equal(t, http.StatusOK, replay.Status, string(replay.Raw))
+	replaySess := decodeSession(t, replay)
+	require.Equal(t, sess2.RefreshToken, replaySess.RefreshToken)
+	require.Equal(t, sess2.AccessToken, replaySess.AccessToken)
+
+	// Past the grace window, replaying the old refresh token triggers reuse
+	// detection.
+	env.clock.Advance(DefaultRefreshGraceWindow + time.Second)
 	reuse := env.do("POST", "/api/v1/auth/refresh", map[string]any{"refresh_token": sess.RefreshToken}, nil)
 	require.Equal(t, http.StatusUnauthorized, reuse.Status)
 	require.Equal(t, CodeInvalidRefreshToken, reuse.Code)

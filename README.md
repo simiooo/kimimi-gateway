@@ -110,6 +110,8 @@ curl -fsS -X POST http://127.0.0.1:18800/api/v1/auth/login \
 
 用户对象仅返回 `user_id`、`username`、`system_role`、`disabled`、`created_at_ms`、`updated_at_ms`，绝不包含 `password_hash`。非 admin 访问 `/api/v1/admin/*` 返回 403 `42010`；未认证、token 无效或账号已停用返回 401 `40101`（`40105`/`40106`/`40107` 永不使用 HTTP 401）。注意 `40105`/`40106`/`40107` 是本模块新增的账号管理业务码，客户端按业务码与 `details.reason`（`USER_NOT_FOUND`/`LAST_ADMIN_PROTECTED`/`CANNOT_DISABLE_SELF`）分支处理。
 
+登录态有效期：`access_token` 默认 15 分钟；`refresh_token` 默认 30 天滑动续期，每次 `POST /api/v1/auth/refresh` 轮换为新 token。refresh token 默认 30 天滑动续期，60 秒内同一旧 token 幂等重放返回同一轮换结果（覆盖弱网下 refresh 响应丢失或客户端写库前重启重试，不会误判盗用把全部设备踢下线），超过 60 秒再复用旧 token 才判定为真正复用并吊销该用户全部 refresh token 会话；登出、改密、管理员停用/降级/重置密码会立即清除宽限缓存并吊销对应 refresh token。
+
 ### 2.1 Linux：用户级 `systemd --user`（推荐，非 root）
 
 Release 压缩包内已附带 `kimimi-gateway.service`（使用 `Type=notify` 对接 `sd_notify` + `WatchdogSec=60s` 看门狗 + `Restart=always` 自愈）。默认配置 `data_dir: "~/.kimi-gateway"`：
