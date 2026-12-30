@@ -144,3 +144,36 @@ func TestAppOnListeningStartupSummary(t *testing.T) {
 		t.Fatal("ListenAndServe did not stop")
 	}
 }
+
+func TestResolveAdvertisedAddressesRouteIPPreferredAndCapDisplay(t *testing.T) {
+	lister := func() ([]net.Addr, error) {
+		return []net.Addr{
+			&net.IPNet{IP: net.ParseIP("192.168.0.1"), Mask: net.CIDRMask(24, 32)},
+			&net.IPNet{IP: net.ParseIP("192.168.31.47"), Mask: net.CIDRMask(24, 32)},
+			&net.IPNet{IP: net.ParseIP("172.17.0.1"), Mask: net.CIDRMask(16, 32)},
+		}, nil
+	}
+	got := resolveAdvertisedAddressesWithRoute("0.0.0.0:18800", lister, func() net.IP {
+		return net.ParseIP("192.168.31.47").To4()
+	})
+	if got.PrimaryURL != "http://192.168.31.47:18800" || got.LANURLs[0] != "http://192.168.31.47:18800" {
+		t.Fatalf("route primary = %q LANURLs=%v", got.PrimaryURL, got.LANURLs)
+	}
+	gotNoRoute := resolveAdvertisedAddressesWithRoute("0.0.0.0:18800", lister, func() net.IP { return nil })
+	if len(gotNoRoute.LANURLs) != 3 {
+		t.Fatalf("fallback LANURLs = %v", gotNoRoute.LANURLs)
+	}
+}
+
+func TestIsVirtualInterfaceName(t *testing.T) {
+	for _, name := range []string{"docker0", "br-abc123", "cni0", "virbr0", "veth12", "tun0", "utun4", "Meta"} {
+		if !isVirtualInterfaceName(name) {
+			t.Fatalf("expected %s filtered", name)
+		}
+	}
+	for _, name := range []string{"eth0", "enp3s0", "eno1", "wlan0", "en0"} {
+		if isVirtualInterfaceName(name) {
+			t.Fatalf("expected physical %s kept", name)
+		}
+	}
+}

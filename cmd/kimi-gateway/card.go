@@ -27,11 +27,16 @@ func writeStartupCard(w io.Writer, s httpapi.StartupSummary, configPath string) 
 	if s.PrimaryURL != "" {
 		fmt.Fprintf(&b, "  手机连接地址  %s\n", s.PrimaryURL)
 	}
+	extraShown := 0
 	for _, u := range s.LANURLs {
 		if u == "" || u == s.PrimaryURL {
 			continue
 		}
+		if extraShown >= 2 {
+			break
+		}
 		fmt.Fprintf(&b, "  其它地址      %s\n", u)
+		extraShown++
 	}
 	if s.LoopbackURL != "" {
 		fmt.Fprintf(&b, "  本机地址      %s\n", s.LoopbackURL)
@@ -52,7 +57,11 @@ func writeStartupCard(w io.Writer, s httpapi.StartupSummary, configPath string) 
 				fmt.Fprintf(&b, "  %s\n", link)
 			}
 		} else {
-			b.WriteString("  首次初始化码位于 <data_dir>/bootstrap_token\n")
+			path := strings.TrimSpace(s.BootstrapFilePath)
+			if path == "" {
+				path = "<data_dir>/bootstrap_token"
+			}
+			fmt.Fprintf(&b, "  初始化码文件位置：%s\n", path)
 		}
 	} else {
 		b.WriteString("\n")

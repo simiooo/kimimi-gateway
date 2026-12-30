@@ -5,6 +5,7 @@ import (
 	"net"
 	"sort"
 	"strings"
+	"time"
 )
 
 // interfaceAddrLister returns the host's interface addresses. It is injectable
@@ -32,10 +33,14 @@ type AdvertisedAddresses struct {
 // as "0.0.0.0:18800", "[::]:18800", "127.0.0.1:18800" or "192.168.1.5:18800".
 // Ties into the CLI `pair` command and the startup card.
 func ResolveAdvertisedAddresses(bindAddr string) AdvertisedAddresses {
-	return resolveAdvertisedAddresses(bindAddr, defaultInterfaceAddrs)
+	return resolveAdvertisedAddressesWithRoute(bindAddr, defaultInterfaceAddrs, defaultPrimaryRouteIP)
 }
 
 func resolveAdvertisedAddresses(bindAddr string, list interfaceAddrLister) AdvertisedAddresses {
+	return resolveAdvertisedAddressesWithRoute(bindAddr, list, nil)
+}
+
+func resolveAdvertisedAddressesWithRoute(bindAddr string, list interfaceAddrLister, routeIP func() net.IP) AdvertisedAddresses {
 	out := AdvertisedAddresses{BindAddr: bindAddr}
 	host, port, err := net.SplitHostPort(strings.TrimSpace(bindAddr))
 	if err != nil {
@@ -52,6 +57,18 @@ func resolveAdvertisedAddresses(bindAddr string, list interfaceAddrLister) Adver
 			addrs, lerr := list()
 			if lerr == nil {
 				out.LANURLs = lanURLsFromAddrs(port, addrs)
+			}
+		}
+		if routeIP != nil {
+			if rip := routeIP().To4(); rip != nil && isLANIP(rip) {
+				primary := "http://" + net.JoinHostPort(rip.String(), port)
+				rest := make([]string, 0, len(out.LANURLs))
+				for _, u := range out.LANURLs {
+					if u != primary {
+						rest = append(rest, u)
+					}
+				}
+				out.LANURLs = append([]string{primary}, rest...)
 			}
 		}
 		out.PrimaryURL = loopbackURL
@@ -101,6 +118,9 @@ func defaultInterfaceAddrs() ([]net.Addr, error) {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
+		if isVirtualInterfaceName(iface.Name) {
+			continue
+		}
 		addrs, aerr := iface.Addrs()
 		if aerr != nil {
 			continue
@@ -108,6 +128,35 @@ func defaultInterfaceAddrs() ([]net.Addr, error) {
 		out = append(out, addrs...)
 	}
 	return out, nil
+}
+
+func isVirtualInterfaceName(name string) bool {
+	n := strings.ToLower(name)
+	for _, prefix := range []string{
+		"docker", "br-", "cni", "virbr", "veth", "tap", "tun", "utun",
+		"wg", "tailscale", "ts", "meta", "mihomo", "clash", "singbox", "sing-box", "zt",
+	} {
+		if strings.HasPrefix(n, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// defaultPrimaryRouteIP asks the OS routing table which local IPv4 address is
+// used for outbound traffic. UDP Dial performs no network I/O, so this works
+// offline and never sends packets.
+func defaultPrimaryRouteIP() net.IP {
+	conn, err := net.DialTimeout("udp", "223.5.5.5:80", 300*time.Millisecond)
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+	addr, ok := conn.LocalAddr().(*net.UDPAddr)
+	if !ok || addr.IP == nil {
+		return nil
+	}
+	return addr.IP.To4()
 }
 
 func lanURLsFromAddrs(port string, addrs []net.Addr) []string {

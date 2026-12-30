@@ -74,13 +74,14 @@ type options struct {
 // StartupSummary is delivered once after the HTTP listener is bound and the
 // service is ready to accept traffic. It feeds the CLI startup card.
 type StartupSummary struct {
-	BindAddr       string
-	LoopbackURL    string
-	LANURLs        []string
-	PrimaryURL     string
-	NeedsBootstrap bool
-	BootstrapCode  string
-	Version        string
+	BindAddr          string
+	LoopbackURL       string
+	LANURLs           []string
+	PrimaryURL        string
+	NeedsBootstrap    bool
+	BootstrapCode     string
+	BootstrapFilePath string
+	Version           string
 }
 
 // Option configures NewApp.
@@ -979,7 +980,8 @@ func (a *App) emitStartupSummary(ctx context.Context, addrs AdvertisedAddresses)
 		summary.NeedsBootstrap = needs
 	}
 	if summary.NeedsBootstrap {
-		if raw, rerr := os.ReadFile(filepath.Join(a.dataDir, auth.BootstrapTokenFilename)); rerr == nil {
+		summary.BootstrapFilePath = filepath.Join(a.dataDir, auth.BootstrapTokenFilename)
+		if raw, rerr := os.ReadFile(summary.BootstrapFilePath); rerr == nil {
 			summary.BootstrapCode = strings.TrimSpace(string(raw))
 		}
 	}
