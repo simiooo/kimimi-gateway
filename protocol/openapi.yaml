@@ -322,7 +322,7 @@ paths:
     get:
       operationId: getMeta
       summary: 上游 /meta 透传兼容 + Gateway 扩展字段
-      description: 完整保留上游 data 全部原生字段与类型（含 capabilities 布尔位对象），仅额外追加 gateway_version 与 gateway_instance_id。
+      description: 完整保留上游 data 全部原生字段与类型（含 capabilities 布尔位对象），仅额外追加 gateway_version、gateway_instance_id 与 instance_name。
       responses:
         '200':
           description: meta
@@ -2128,12 +2128,16 @@ components:
           type: boolean
     GatewayInfo:
       type: object
-      required: [gateway_version, gateway_instance_id, sync_protocol_version, min_supported_sync_protocol]
+      required: [gateway_version, gateway_instance_id, instance_name, sync_protocol_version, min_supported_sync_protocol]
       properties:
         gateway_version:
           type: string
         gateway_instance_id:
           type: string
+        instance_name:
+          type: string
+          description: 由 gateway_instance_id 确定性推导的展示名（中文词库 + 4 位大写 HEX 短码），不含任何主机敏感信息
+          example: 松风书房·A3F9
         sync_protocol_version:
           type: integer
           example: 1
@@ -2152,7 +2156,7 @@ components:
     Meta:
       type: object
       additionalProperties: true
-      description: 上游 /meta 全部原生字段原样透传（含 server_version、capabilities 布尔位对象等），仅额外追加 gateway_version 与 gateway_instance_id。
+      description: 上游 /meta 全部原生字段原样透传（含 server_version、capabilities 布尔位对象等），仅额外追加 gateway_version、gateway_instance_id 与 instance_name。
       properties:
         server_version:
           type: string
@@ -2165,6 +2169,10 @@ components:
           type: string
         gateway_instance_id:
           type: string
+        instance_name:
+          type: string
+          description: 由 gateway_instance_id 确定性推导的展示名，与 /api/v1/gateway/info 一致
+          example: 松风书房·A3F9
     ListChange:
       type: object
       required: [entity, op, rev]
