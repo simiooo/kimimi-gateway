@@ -1021,6 +1021,47 @@ paths:
                 $ref: '#/components/schemas/SimpleOkResponse'
         default:
           $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}/agents/{aid}/turns':
+    get:
+      operationId: listAgentTurns
+      summary: 拉取某 agent 的一页会话 turns（透传上游）
+      description: |
+        一页 turns（最旧在前）：最新一页，或 ordinal 小于 `before_ordinal` 的一页。
+        单页不超过 1 MiB，因此 turns 条数可能少于 `page_size`。响应 `data` 原样透传上游页对象
+        `{ turns: [...], has_more?: bool, ... }`。
+      parameters:
+        - $ref: '#/components/parameters/Sid'
+        - $ref: '#/components/parameters/Aid'
+        - name: before_ordinal
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+        - name: page_size
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+      responses:
+        '200':
+          description: 一页 turns
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentTurnsResponse'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
   '/api/v1/sessions/{sid}/prompts:commit':
     post:
       operationId: commitPrompt
@@ -2021,6 +2062,24 @@ components:
               properties:
                 ok:
                   type: boolean
+    AgentTurnsResponse:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data:
+              type: object
+              description: '透传上游 turns 页对象（`{ turns: [...], has_more?: bool, ... }`）。'
+              required: [turns]
+              properties:
+                turns:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+                has_more:
+                  type: boolean
+              additionalProperties: true
     HealthResponse:
       type: object
       required: [status]

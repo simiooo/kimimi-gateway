@@ -57,6 +57,15 @@ func (s *Service) GetContextItems(ctx context.Context, p tenancy.Principal, sess
 		"/sessions/"+url.PathEscape(sessionID)+"/context/items", query)
 }
 
+// GetAgentTurns proxies GET /sessions/{sid}/agents/{aid}/turns.
+func (s *Service) GetAgentTurns(ctx context.Context, p tenancy.Principal, sessionID, agentID string, query url.Values) (json.RawMessage, error) {
+	if strings.TrimSpace(agentID) == "" {
+		return nil, invalidInputf("agent_id is required")
+	}
+	return s.proxySessionGet(ctx, p, sessionID,
+		"/sessions/"+url.PathEscape(sessionID)+"/agents/"+url.PathEscape(agentID)+"/turns", query)
+}
+
 // GetContextItem proxies GET /sessions/{sid}/context/items/{item_id}.
 func (s *Service) GetContextItem(ctx context.Context, p tenancy.Principal, sessionID, itemID string, query url.Values) (json.RawMessage, error) {
 	if strings.TrimSpace(itemID) == "" {

@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -86,6 +87,60 @@ func TestContextSkillsModelsProxyWhitelist(t *testing.T) {
 	rec, eb = env.request(http.MethodGet, "/api/v1/sessions/s1/context/summary", "dave", nil, nil)
 	require.Equal(t, http.StatusForbidden, rec.Code)
 	require.Equal(t, 42010, eb.Code)
+}
+
+func TestListAgentTurnsProxy(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.grant("ws1", "alice", tenancy.RoleEditor)
+	env.sessionACL("s1", "ws1", "inherited", nil)
+
+	upstreamPage := map[string]any{
+		"turns": []map[string]any{
+			{"turn_id": "turn-1", "ordinal": 1},
+			{"turn_id": "turn-2", "ordinal": 2},
+		},
+		"has_more": true,
+	}
+	env.fake.setHandler(func(ctx context.Context, method, path string, body []byte) (*upstream.UpstreamResponse, error) {
+		u, _ := url.Parse(path)
+		if method == http.MethodGet && u.Path == "/sessions/s1/agents/main/turns" {
+			return okResp(upstreamPage), nil
+		}
+		return okResp(map[string]any{}), nil
+	})
+
+	rec, eb := env.request(http.MethodGet, "/api/v1/sessions/s1/agents/main/turns?page_size=50&before_ordinal=120&evil=1", "alice", nil, nil)
+	require.Equalf(t, 200, rec.Code, rec.Body.String())
+	require.Equal(t, 0, eb.Code)
+	var turnsCall *recordedCall
+	for _, c := range env.fake.snapshot() {
+		if c.Method == http.MethodGet && strings.HasPrefix(c.Path, "/sessions/s1/agents/main/turns?") {
+			cc := c
+			turnsCall = &cc
+		}
+	}
+	require.NotNil(t, turnsCall)
+	u, err := url.Parse(turnsCall.Path)
+	require.NoError(t, err)
+	require.Equal(t, "/sessions/s1/agents/main/turns", u.Path)
+	q := u.Query()
+	require.Equal(t, "50", q.Get("page_size"))
+	require.Equal(t, "120", q.Get("before_ordinal"))
+	require.Empty(t, q.Get("evil"))
+	wantData, err := json.Marshal(upstreamPage)
+	require.NoError(t, err)
+	require.JSONEq(t, string(wantData), string(eb.Data))
+
+	// Non-member without read access is rejected before calling upstream.
+	rec, eb = env.request(http.MethodGet, "/api/v1/sessions/s1/agents/main/turns?page_size=50", "dave", nil, nil)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	require.Equal(t, 42010, eb.Code)
+	require.Nil(t, env.fake.find(http.MethodGet, "/sessions/s1/agents/main/turns?page_size=50"))
+
+	// Unauthenticated request returns 401.
+	rec, eb = env.request(http.MethodGet, "/api/v1/sessions/s1/agents/main/turns", "", nil, nil)
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+	require.Equal(t, 40101, eb.Code)
 }
 
 func TestExportFallbackAndPreparingRejected(t *testing.T) {
