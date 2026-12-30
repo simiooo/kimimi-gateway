@@ -123,7 +123,7 @@ paths:
   '/api/v1/auth/refresh':
     post:
       operationId: authRefresh
-      summary: refresh token 轮换
+      summary: refresh token 轮换（60 秒内同一旧 token 幂等重放返回同一新会话，超期复用吊销全部会话）
       security: []
       requestBody:
         required: true
