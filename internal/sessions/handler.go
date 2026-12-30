@@ -120,6 +120,7 @@ func (h *Handler) register(r chi.Router) {
 	r.Get("/sessions/{session_id}/context/summary", h.handleContextSummary)
 	r.Get("/sessions/{session_id}/context/items", h.handleContextItems)
 	r.Get("/sessions/{session_id}/context/items/{item_id}", h.handleContextItem)
+	r.Get("/sessions/{sid}/agents/{aid}/turns", h.handleListAgentTurns)
 	r.Get("/sessions/{session_id}/skills", h.handleSessionSkills)
 	r.Get("/skills", h.handleListSkills)
 	r.Get("/models", h.handleListModels)
@@ -757,6 +758,25 @@ func (h *Handler) handleContextItems(w http.ResponseWriter, r *http.Request) {
 	}
 	q := filterQuery(r.URL.Query(), "agent_id", "role", "offset", "limit")
 	data, err := h.svc.GetContextItems(r.Context(), p, chi.URLParam(r, "session_id"), q)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeOK(w, r, data)
+}
+
+func (h *Handler) handleListAgentTurns(w http.ResponseWriter, r *http.Request) {
+	p, ok := h.requirePrincipal(w, r)
+	if !ok {
+		return
+	}
+	aid := strings.TrimSpace(chi.URLParam(r, "aid"))
+	if aid == "" {
+		writeError(w, r, invalidInputf("agent_id is required"))
+		return
+	}
+	q := filterQuery(r.URL.Query(), "before_ordinal", "page_size")
+	data, err := h.svc.GetAgentTurns(r.Context(), p, chi.URLParam(r, "sid"), aid, q)
 	if err != nil {
 		writeError(w, r, err)
 		return
