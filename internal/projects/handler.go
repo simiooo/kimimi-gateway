@@ -81,6 +81,10 @@ func (h *Handler) registerProjects(r chi.Router) {
 	r.Post("/projects/{workspace_id}:claim", h.handleClaimWorkspace)
 	r.Get("/join-requests/mine", h.handleListMyJoinRequests)
 	// Filesystem proxy routes matching the upstream kap-server names.
+	r.Get("/fs:browse", h.handleBrowseFS)
+	r.Get("/fs:home", h.handleHomeFS)
+	r.Post("/fs:mkdir", h.handleMkdirFS)
+	r.Post("/fs:suggest", h.handleSuggestFS)
 	r.Get("/fs::browse", h.handleBrowseFS)
 	r.Get("/fs::home", h.handleHomeFS)
 	r.Post("/fs::mkdir", h.handleMkdirFS)

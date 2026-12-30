@@ -187,7 +187,7 @@ func TestMkdirFSRejectsTraversalNames(t *testing.T) {
 		require.True(t, errors.Is(err, ErrInvalidName) || errors.Is(err, ErrInvalidInput), "unexpected error %v", err)
 	}
 	require.Equal(t, 0, env.fake.mkdirCalls)
-	require.Empty(t, env.fake.callsFor("POST", "/api/v1/fs::mkdir"))
+	require.Empty(t, env.fake.callsFor("POST", "/api/v1/fs:mkdir"))
 }
 
 func TestMkdirFSWhitelistAndSuccess(t *testing.T) {
@@ -199,7 +199,7 @@ func TestMkdirFSWhitelistAndSuccess(t *testing.T) {
 	expected := filepath.Join(env.allowedDir, "newfolder")
 	require.Equal(t, expected, res.Path)
 	require.Equal(t, 1, env.fake.mkdirCalls)
-	call := env.fake.callsFor("POST", "/api/v1/fs::mkdir")[0]
+	call := env.fake.callsFor("POST", "/api/v1/fs:mkdir")[0]
 	require.Equal(t, expected, call.Body["path"])
 
 	// Outside allowed parent roots -> 42007, no upstream call.

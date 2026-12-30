@@ -71,6 +71,7 @@ type fakeKapServer struct {
 	mkdirCalls          int
 	suggestCalls        int
 	suggestBodies       []map[string]any
+	fsLegacyDoubleColon bool
 	prefsRevision       int
 	prefsValues         map[string]any
 	prefsPatchBodies    []map[string]any
@@ -271,7 +272,14 @@ func (f *fakeKapServer) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-	case r.Method == http.MethodGet && path == "/api/v1/fs::browse":
+	case (r.Method == http.MethodGet && path == "/api/v1/fs:browse") ||
+		(f.fsLegacyDoubleColon && r.Method == http.MethodGet && path == "/api/v1/fs::browse"):
+		if f.fsLegacyDoubleColon && strings.Contains(path, "fs:browse") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"Route not found","error":"Not Found","statusCode":404}`))
+			return
+		}
 		p := r.URL.Query().Get("path")
 		f.mu.Lock()
 		f.browseCalls = append(f.browseCalls, p)
@@ -283,14 +291,22 @@ func (f *fakeKapServer) handle(w http.ResponseWriter, r *http.Request) {
 		writeFakeOK(w, res)
 		return
 
-	case r.Method == http.MethodGet && path == "/api/v1/fs::home":
+	case (r.Method == http.MethodGet && path == "/api/v1/fs:home") ||
+		(f.fsLegacyDoubleColon && r.Method == http.MethodGet && path == "/api/v1/fs::home"):
 		f.mu.Lock()
 		home := f.home
 		f.mu.Unlock()
 		writeFakeOK(w, home)
 		return
 
-	case r.Method == http.MethodPost && path == "/api/v1/fs::mkdir":
+	case (r.Method == http.MethodPost && path == "/api/v1/fs:mkdir") ||
+		(f.fsLegacyDoubleColon && r.Method == http.MethodPost && path == "/api/v1/fs::mkdir"):
+		if f.fsLegacyDoubleColon && strings.Contains(path, "fs:mkdir") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"Route not found","error":"Not Found","statusCode":404}`))
+			return
+		}
 		f.mu.Lock()
 		f.mkdirCalls++
 		f.mu.Unlock()
@@ -302,7 +318,14 @@ func (f *fakeKapServer) handle(w http.ResponseWriter, r *http.Request) {
 		writeFakeOK(w, map[string]any{"path": p})
 		return
 
-	case r.Method == http.MethodPost && path == "/api/v1/fs::suggest":
+	case (r.Method == http.MethodPost && path == "/api/v1/fs:suggest") ||
+		(f.fsLegacyDoubleColon && r.Method == http.MethodPost && path == "/api/v1/fs::suggest"):
+		if f.fsLegacyDoubleColon && strings.Contains(path, "fs:suggest") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"Route not found","error":"Not Found","statusCode":404}`))
+			return
+		}
 		f.mu.Lock()
 		f.suggestCalls++
 		f.suggestBodies = append(f.suggestBodies, bodyMap)

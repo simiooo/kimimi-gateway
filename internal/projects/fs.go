@@ -2,12 +2,15 @@ package projects
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"strings"
 
 	"github.com/simiooo/kimimi-gateway/internal/tenancy"
+	"github.com/simiooo/kimimi-gateway/internal/upstream"
 )
 
 // BrowseFS proxies GET /fs::browse after enforcing the root whitelist for
@@ -45,11 +48,11 @@ func (s *Service) BrowseFS(ctx context.Context, p tenancy.Principal, rawPath str
 		}
 		checked = resolved
 	}
-	path := "/api/v1/fs::browse"
+	rawQuery := ""
 	if checked != "" {
-		path += "?path=" + url.QueryEscape(checked)
+		rawQuery = "?path=" + url.QueryEscape(checked)
 	}
-	resp, err := s.doUpstream(ctx, "GET", path, nil, nil)
+	resp, err := s.doUpstreamFs(ctx, http.MethodGet, "fs:browse", rawQuery, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +73,7 @@ func (s *Service) HomeFS(ctx context.Context, p tenancy.Principal) (*HomeResult,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	resp, err := s.doUpstream(ctx, "GET", "/api/v1/fs::home", nil, nil)
+	resp, err := s.doUpstreamFs(ctx, http.MethodGet, "fs:home", "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +134,7 @@ func (s *Service) MkdirFS(ctx context.Context, p tenancy.Principal, parentPath, 
 	body := struct {
 		Path string `json:"path"`
 	}{Path: resolved}
-	resp, err := s.doUpstream(ctx, "POST", "/api/v1/fs::mkdir", body, nil)
+	resp, err := s.doUpstreamFs(ctx, http.MethodPost, "fs:mkdir", "", body)
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +210,7 @@ func (s *Service) SuggestFS(ctx context.Context, p tenancy.Principal, roots []st
 		Limit:  limit,
 		Stream: false,
 	}
-	resp, err := s.doUpstream(ctx, "POST", "/api/v1/fs::suggest", body, nil)
+	resp, err := s.doUpstreamFs(ctx, http.MethodPost, "fs:suggest", "", body)
 	if err != nil {
 		return nil, err
 	}
@@ -249,4 +252,23 @@ func (s *Service) defaultSuggestRoots(p tenancy.Principal, userRoots []string) [
 		out = out[:32]
 	}
 	return out
+}
+
+// doUpstreamFs calls the upstream fs endpoint using the single-colon action
+// separator (Kimi CLI 2.11.0: /fs:suggest, /fs:browse, ...), falling back to
+// the legacy double-colon spelling only when upstream reports HTTP 404 route
+// not found. Other errors (validation 4xx, rate limit, network) are returned
+// unchanged and never retried against a second path.
+func (s *Service) doUpstreamFs(ctx context.Context, method, resource, rawQuery string, body any) (*upstream.UpstreamResponse, error) {
+	single := "/api/v1/" + resource + rawQuery
+	resp, err := s.doUpstream(ctx, method, single, body, nil)
+	if err == nil {
+		return resp, nil
+	}
+	var ue *UpstreamError
+	if errors.As(err, &ue) && ue.HTTPStatus == http.StatusNotFound {
+		legacy := "/api/v1/fs::" + strings.TrimPrefix(resource, "fs:") + rawQuery
+		return s.doUpstream(ctx, method, legacy, body, nil)
+	}
+	return nil, err
 }
