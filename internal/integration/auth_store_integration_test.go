@@ -36,7 +36,8 @@ func TestAuthSQLRepoAgainstStoreMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewTokenService: %v", err)
 	}
-	svc := auth.NewService(repo, ts, auth.WithPasswordParams(auth.TestParams), auth.WithDataDir(dataDir))
+	clock := time.Now()
+	svc := auth.NewService(repo, ts, auth.WithPasswordParams(auth.TestParams), auth.WithDataDir(dataDir), auth.WithClock(func() time.Time { return clock }))
 
 	created, err := svc.EnsureBootstrap(ctx, dataDir)
 	if err != nil || !created {
@@ -69,8 +70,14 @@ func TestAuthSQLRepoAgainstStoreMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Refresh rotate: %v", err)
 	}
+	// Within the 60s idempotent replay grace window the old token returns the same session.
+	if replayed, rerr := svc.Refresh(ctx, loginSess.RefreshToken); rerr != nil || replayed.RefreshToken != rotated.RefreshToken {
+		t.Fatalf("within-grace replay should return the same session: replayed=%+v err=%v", replayed, rerr)
+	}
+	// Beyond the grace window the same replay is treated as reuse and rejected.
+	clock = clock.Add(auth.DefaultRefreshGraceWindow + time.Second)
 	if _, err := svc.Refresh(ctx, loginSess.RefreshToken); err == nil {
-		t.Fatal("replaying rotated refresh token must be rejected")
+		t.Fatal("replaying rotated refresh token beyond grace must be rejected")
 	}
 	if _, err := svc.Refresh(ctx, rotated.RefreshToken); err == nil {
 		t.Fatal("reuse detection must revoke the rotated replacement token as well")
