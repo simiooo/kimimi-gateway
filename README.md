@@ -7,8 +7,6 @@ Kimi CLI 远程协同网关（Go Sidecar）。它连接运行在宿主机上的�
 - 配对客户端仓库（APK 下载）：`https://github.com/simiooo/kimimi-client`
 - 总体设计方案：`docs/PLAN.md`（v1.5）｜协作规范：`AGENTS.md`
 
-> 实现说明：`serve` 已完成全量业务装配：进程单实例锁、自动 SQL/River 迁移、JWT 登录/bootstrap/邀请/refresh 轮换、三级 ACL 与项目多文件夹管理、会话全生命周期/Fork 三模式/Undo/队列 LCS 排序/审批 L5 锁、prompts:commit 草稿 CRDT 原子消费与 River 车道投递（固定 body 幂等与对账补偿）、附件断点上传转存与缩略图、Yjs CRDT 房间同步与 Awareness/在线 Presence、增量游标 journal/快照/追赶与 `list_rev` 列表同步、`/api/v1/ws` 多通道 WSS（含 task.watch/stop 等透传）、Markdown/图片/源码预览 ticket 流、supervisor 进程托管、autoHealer 六闸自愈与 hook-relay、管理诊断接口及 `/healthz`、`/readyz`、`/metrics`、`sd_notify`。Release 包按版本持续更新。
-
 ---
 
 ## 一、30 秒快速接入指南（最短路径跑通）
