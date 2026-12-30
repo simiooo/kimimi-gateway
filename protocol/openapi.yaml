@@ -6,7 +6,7 @@ info:
     Gateway ↔ App REST/WS 契约单一事实来源（SSOT），依据 docs/PLAN.md v1.5 §22.5(A)/(B)/(C) 冻结。
 
     通用约定：
-    - 所有 Gateway 自有 REST 端点带 `/api/v1` 前缀；健康探针 `/healthz`、`/readyz` 不带前缀。
+    - 所有 Gateway 自有 REST 端点带 `/api/v1` 前缀；健康探针 `/healthz`、`/readyz` 与公开扫码落地页 `/connect` 不带前缀。
     - 统一响应包络为 `{code:int, msg:string, data:any, request_id:string, details?:object}`；成功时 `code == 0`，业务错误透传上游数字 code 或使用 Gateway 专属 `42xxx` 段。字符串语义标签（如 `LOCKED`、`FIELD_CONFLICT`）放 `details.reason`，顶层 `code` 恒为整数。
     - 时间字段：Gateway 自建 Unix 毫秒时间戳统一使用 `_ms` 后缀整数；`JobInfo.created_at`/`updated_at` 按 §17.3 已冻结结构保持字符串（ISO-8601 / RFC3339）格式，不携带 `_ms` 后缀。
     - `cursor` 为不透明字符串，客户端严禁解析其内容，只能原样持久化并在下次 `sub.sync` / `sync.digest` 时带回。
@@ -52,6 +52,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReadyResponse'
+  '/connect':
+    get:
+      operationId: getConnectLandingPage
+      summary: 公开扫码落地页（自包含 HTML，敏感码只放在 URL fragment，不随请求发送）
+      security: []
+      responses:
+        '200':
+          description: 自包含中英文扫码落地页 HTML（#b= 初始化 / #i= 邀请，由浏览器 JS 解析）
+          content:
+            text/html:
+              schema:
+                type: string
   '/api/v1/auth/bootstrap':
     post:
       operationId: authBootstrap

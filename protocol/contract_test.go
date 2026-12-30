@@ -76,6 +76,7 @@ func TestOpenAPIContract(t *testing.T) {
 	wantOps := [][2]string{
 		{"GET", "/healthz"},
 		{"GET", "/readyz"},
+		{"GET", "/connect"},
 		{"GET", "/api/v1/auth/bootstrap-status"},
 		{"POST", "/api/v1/auth/bootstrap"},
 		{"POST", "/api/v1/auth/login"},

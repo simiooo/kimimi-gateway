@@ -78,6 +78,8 @@ type StartupSummary struct {
 	LoopbackURL       string
 	LANURLs           []string
 	PrimaryURL        string
+	AllInterfaceURLs  []InterfaceURLInfo
+	LoopbackOnly      bool
 	NeedsBootstrap    bool
 	BootstrapCode     string
 	BootstrapFilePath string
@@ -918,7 +920,7 @@ func (a *App) ListenAndServe(ctx context.Context) error {
 		_ = a.Close()
 		return fmt.Errorf("listen %s: %w", a.cfg.Server.ListenAddr, err)
 	}
-	addrs := resolveAdvertisedAddresses(ln.Addr().String(), defaultInterfaceAddrs)
+	addrs := ResolveAdvertisedAddresses(ln.Addr().String())
 	a.setAdvertised(addrs)
 	a.setBaseURL(addrs.LocalURL)
 	if err := os.WriteFile(filepath.Join(a.dataDir, gatewayEndpointFilename), []byte(addrs.PrimaryURL+"\n"), 0o600); err != nil {
@@ -965,11 +967,13 @@ func (a *App) ListenAndServe(ctx context.Context) error {
 
 func (a *App) emitStartupSummary(ctx context.Context, addrs AdvertisedAddresses) {
 	summary := StartupSummary{
-		BindAddr:    addrs.BindAddr,
-		LoopbackURL: addrs.LoopbackURL,
-		LANURLs:     append([]string(nil), addrs.LANURLs...),
-		PrimaryURL:  addrs.PrimaryURL,
-		Version:     version.Version,
+		BindAddr:         addrs.BindAddr,
+		LoopbackURL:      addrs.LoopbackURL,
+		LANURLs:          append([]string(nil), addrs.LANURLs...),
+		PrimaryURL:       addrs.PrimaryURL,
+		AllInterfaceURLs: append([]InterfaceURLInfo(nil), addrs.InterfaceURLs...),
+		LoopbackOnly:     addrs.LoopbackOnly,
+		Version:          version.Version,
 	}
 	statusCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
@@ -1158,6 +1162,7 @@ func (a *App) buildHandler() (http.Handler, error) {
 			"checks": map[string]any{"database": "ok", "migrations": "ok"},
 		})
 	})
+	r.Get("/connect", handleConnectLandingPage)
 	r.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
 	r.Get("/api/v1/gateway/info", func(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
