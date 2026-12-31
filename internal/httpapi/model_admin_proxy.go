@@ -190,12 +190,15 @@ func writeUpstreamEnvelope(w http.ResponseWriter, r *http.Request, resp *upstrea
 		return
 	}
 	status := resp.HTTPStatus
-	if status < 200 || status > 599 {
-		if resp.Code == protocol.CodeSuccess {
-			status = http.StatusOK
+	if resp.Code != protocol.CodeSuccess && (status < 400 || status > 599) {
+		if resp.Code >= 40000 && resp.Code < 60000 {
+			status = resp.Code / 100
 		} else {
 			status = http.StatusBadGateway
 		}
+	}
+	if status < 200 || status > 599 {
+		status = http.StatusBadGateway
 	}
 	if len(resp.RawBody) > 0 && json.Valid(resp.RawBody) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -360,7 +363,8 @@ func fetchProviderDetailLocked(ctx context.Context, doer modelAdminUpstreamDoer,
 	if err != nil || resp == nil {
 		return nil, resp, errors.New("provider detail unavailable")
 	}
-	if resp.HTTPStatus >= 400 {
+	// KAP upstream returns HTTP 200 with business code (e.g. 40412) and data:null.
+	if resp.HTTPStatus >= 400 || resp.Code != protocol.CodeSuccess {
 		return nil, resp, nil
 	}
 	var data map[string]any
@@ -383,7 +387,7 @@ func (h *modelAdminProxyHandler) handleGetProvider(w http.ResponseWriter, r *htt
 		writeUpstreamEnvelope(w, r, nil, err)
 		return
 	}
-	if resp.HTTPStatus >= 400 {
+	if resp.HTTPStatus >= 400 || resp.Code != protocol.CodeSuccess {
 		writeUpstreamEnvelope(w, r, resp, nil)
 		return
 	}
@@ -405,7 +409,7 @@ func (h *modelAdminProxyHandler) checkProviderIfMatch(w http.ResponseWriter, r *
 		writeUpstreamEnvelope(w, r, nil, errors.New("provider revision unavailable"))
 		return false
 	}
-	if resp.HTTPStatus >= 400 {
+	if resp.HTTPStatus >= 400 || resp.Code != protocol.CodeSuccess {
 		writeUpstreamEnvelope(w, r, resp, nil)
 		return false
 	}

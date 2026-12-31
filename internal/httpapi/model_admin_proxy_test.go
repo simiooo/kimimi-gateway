@@ -45,8 +45,8 @@ func (f *fakeModelAdminUpstream) Do(ctx context.Context, method, path string, bo
 	case method == http.MethodGet && strings.HasPrefix(path, "/providers/"):
 		id := strings.TrimPrefix(strings.SplitN(path, "?", 2)[0], "/providers/")
 		if id == "missing" {
-			errRaw, _ := json.Marshal(map[string]any{"code": 40401, "msg": "provider not found", "details": map[string]any{"x": 1}})
-			return &upstream.UpstreamResponse{HTTPStatus: 404, Code: 40401, RawBody: errRaw}, nil
+			errRaw, _ := json.Marshal(map[string]any{"code": 40412, "msg": "provider missing does not exist", "data": nil})
+			return &upstream.UpstreamResponse{HTTPStatus: 200, Code: 40412, Msg: "provider missing does not exist", Data: json.RawMessage("null"), RawBody: errRaw}, nil
 		}
 		return rawEnvelope(200, map[string]any{
 			"id": id, "type": "openai", "has_api_key": true, "status": "connected",
@@ -184,6 +184,11 @@ func TestModelAdminProxyWhitelistQueryAndActionSafety(t *testing.T) {
 	rec = doModelAdminReq(router, http.MethodPost, "/api/v1/models:set_default?model=p1%2Fm1", `{}`)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, up.calls, "POST /models/p1%2Fm1:set_default")
+
+	// 上游以 HTTP 200 包业务码 40412 时也应透传为 404 + 原业务码而非 502。
+	rec = doModelAdminReq(router, http.MethodGet, "/api/v1/providers/missing", "")
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	require.Contains(t, rec.Body.String(), `"code":40412`)
 
 	// 上游业务错误包络原样透传（保留 code/msg/details）。
 	rec = doModelAdminReq(router, http.MethodPost, "/api/v1/providers", `{"id":"dup"}`)

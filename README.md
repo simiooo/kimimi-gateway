@@ -116,6 +116,7 @@ curl -fsS -X POST http://127.0.0.1:18800/api/v1/auth/login \
 - 供应商：`GET/POST /api/v1/providers`、`GET/PUT/DELETE /api/v1/providers/{id}`、`POST /api/v1/providers:{import_catalog|import_registry|refresh|refresh_oauth|fetch_models}`、`POST /api/v1/providers/{id}:refresh`、`DELETE /api/v1/provider_registries/{id}`、`POST /api/v1/models:set_default?model=<别名>`。
 - 全局配置与 models.dev 目录：`GET/POST /api/v1/config`、`GET /api/v1/catalog/providers`、`GET /api/v1/catalog/providers/{catalog_id}`。
 - Kimi 官方 OAuth：`POST/GET/DELETE /api/v1/oauth/login`、`POST /api/v1/oauth/logout`、`GET /api/v1/oauth/usage`、`/userinfo`、`/workspaces`、`/region`、`POST /oauth/workspaces/switch`、`GET/POST /oauth/quota-reset-cards...`。`GET` 查询参数仅透传白名单键（如 `provider`、`language`、`page_size`、`page_token`）。
+- 上游错误透传：上游包络非 0 业务码（含 HTTP 200 携带 `40412` 这类情况）映射为对应 HTTP 状态并原样透传 `code/msg`。
 - 安全约定：`GET /providers/{id}` 返回的 `data` 已剥离 `api_key` 明文并附带乐观锁 `rev`（也写入 `ETag` 响应头）；请求体限制 4MB 且必须是合法 JSON 对象，日志绝不输出请求体。
 - 多管理员协同：代理在进程内串行化写请求并支持 `If-Match: <rev>` 乐观锁，版本不符返回 `409` + `42003` + `details.reason=PROVIDER_CONFLICT` + `details.current_rev`（不转发上游写）；`POST /oauth/login` 默认复用当前未过期的 `pending` 设备码流程（避免后一个管理员顶掉前一个的授权页），显式传 `"force":true` 才重新发起（`force` 键转发前剥离）。
 
