@@ -122,6 +122,8 @@ func (h *Handler) register(r chi.Router) {
 	r.Get("/sessions/{session_id}/context/summary", h.handleContextSummary)
 	r.Get("/sessions/{session_id}/context/items", h.handleContextItems)
 	r.Get("/sessions/{session_id}/context/items/{item_id}", h.handleContextItem)
+	r.Get("/sessions/{sid}/media/{file_id}", h.handleGetSessionMedia)
+	r.Head("/sessions/{sid}/media/{file_id}", h.handleGetSessionMedia)
 	r.Get("/sessions/{sid}/agents/{aid}/turns", h.handleListAgentTurns)
 	r.Get("/sessions/{session_id}/file-history/changes", h.handleFileHistoryChanges)
 	r.Get("/sessions/{session_id}/file-history/content", h.handleFileHistoryContent)
@@ -924,6 +926,44 @@ func (h *Handler) handleListModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeOK(w, r, data)
+}
+
+func (h *Handler) handleGetSessionMedia(w http.ResponseWriter, r *http.Request) {
+	p, ok := h.requirePrincipal(w, r)
+	if !ok {
+		return
+	}
+	stream, err := h.svc.GetSessionMedia(
+		r.Context(),
+		p,
+		chi.URLParam(r, "sid"),
+		chi.URLParam(r, "file_id"),
+		r.Header.Get("Range"),
+		r.Header.Get("If-None-Match"),
+	)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	defer stream.Body.Close()
+	for _, k := range []string{
+		"Content-Type", "Content-Disposition", "Content-Length",
+		"Cache-Control", "ETag", "Accept-Ranges", "Content-Range", "Last-Modified",
+	} {
+		if v := stream.Header.Get(k); v != "" {
+			w.Header().Set(k, v)
+		}
+	}
+	if stream.StatusCode != http.StatusNotModified && w.Header().Get("Content-Type") == "" {
+		w.Header().Set("Content-Type", "application/octet-stream")
+	}
+	if w.Header().Get("X-Request-ID") == "" {
+		w.Header().Set("X-Request-ID", requestIDFor(r))
+	}
+	w.WriteHeader(stream.StatusCode)
+	if r.Method != http.MethodHead && stream.StatusCode != http.StatusNotModified {
+		_, _ = io.Copy(w, stream.Body)
+	}
 }
 
 func (h *Handler) handleExportSession(w http.ResponseWriter, r *http.Request) {

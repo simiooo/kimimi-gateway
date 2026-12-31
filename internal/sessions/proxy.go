@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -55,6 +56,52 @@ func (s *Service) GetContextSummary(ctx context.Context, p tenancy.Principal, se
 func (s *Service) ListPrompts(ctx context.Context, p tenancy.Principal, sessionID string) (json.RawMessage, error) {
 	return s.proxySessionGet(ctx, p, sessionID,
 		"/sessions/"+url.PathEscape(sessionID)+"/prompts", url.Values{})
+}
+
+// GetSessionMedia proxies GET /sessions/{sid}/media/{file_id} raw media stream.
+func (s *Service) GetSessionMedia(ctx context.Context, p tenancy.Principal, sessionID, fileID, rangeHeader, ifNoneMatch string) (*ExportStream, error) {
+	if strings.TrimSpace(fileID) == "" {
+		return nil, invalidInputf("file_id is required")
+	}
+	if _, err := s.authorizeSession(ctx, p, sessionID, allowedRead); err != nil {
+		return nil, err
+	}
+	extra := map[string]string{}
+	if strings.TrimSpace(rangeHeader) != "" {
+		extra["Range"] = rangeHeader
+	}
+	if strings.TrimSpace(ifNoneMatch) != "" {
+		extra["If-None-Match"] = ifNoneMatch
+	}
+	resp, err := s.upstream.Do(ctx, http.MethodGet, "/sessions/"+url.PathEscape(sessionID)+"/media/"+url.PathEscape(fileID), nil, extra)
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil {
+		return nil, errors.New("sessions: upstream returned nil response")
+	}
+	if resp.HTTPStatus >= http.StatusBadRequest {
+		return nil, &UpstreamError{
+			HTTPStatus: resp.HTTPStatus,
+			Code:       resp.Code,
+			Msg:        resp.Msg,
+			RequestID:  resp.RequestID,
+			Data:       resp.Data,
+		}
+	}
+	status := resp.HTTPStatus
+	if status == 0 {
+		status = http.StatusOK
+	}
+	hdr := http.Header{}
+	if resp.Header != nil {
+		hdr = resp.Header.Clone()
+	}
+	return &ExportStream{
+		StatusCode: status,
+		Header:     hdr,
+		Body:       io.NopCloser(bytes.NewReader(resp.RawBody)),
+	}, nil
 }
 
 // GetContextItems proxies GET /sessions/{sid}/context/items.
