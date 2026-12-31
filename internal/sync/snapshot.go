@@ -86,6 +86,43 @@ func NewHTTPSnapshotLoader(doer UpstreamDoer, pageSize int) SnapshotLoader {
 				data.States["session"] = session
 			}
 		}
+
+		// Best-effort current context usage and waiting prompt queue so cold-start
+		// snapshots recover state that upstream only pushes on change.
+		q := url.Values{}
+		q.Set("agent_id", agentID)
+		if resp, err := doer.Do(ctx, "GET", "/sessions/"+url.PathEscape(sessionID)+"/context/summary?"+q.Encode(), nil, nil); err == nil &&
+			resp != nil && resp.Code == 0 && len(resp.Data) > 0 {
+			var summary struct {
+				Tokens struct {
+					Used int64 `json:"used"`
+					Max  int64 `json:"max"`
+				} `json:"tokens"`
+			}
+			if json.Unmarshal(resp.Data, &summary) == nil {
+				ctxState := map[string]any{"context_tokens": summary.Tokens.Used}
+				if summary.Tokens.Max > 0 {
+					ctxState["max_context_tokens"] = summary.Tokens.Max
+				}
+				data.States["context"] = ctxState
+			}
+		}
+		if resp, err := doer.Do(ctx, "GET", "/sessions/"+url.PathEscape(sessionID)+"/prompts", nil, nil); err == nil &&
+			resp != nil && resp.Code == 0 && len(resp.Data) > 0 {
+			var prompts map[string]any
+			if json.Unmarshal(resp.Data, &prompts) == nil && prompts != nil {
+				queueState := map[string]any{
+					"inputs": prompts["queued"],
+				}
+				if active, ok := prompts["active"]; ok && active != nil {
+					queueState["active_prompt"] = active
+				}
+				if prompts["queued"] == nil {
+					queueState["inputs"] = []any{}
+				}
+				data.States["queue"] = queueState
+			}
+		}
 		return data, nil
 	}
 }

@@ -1236,6 +1236,40 @@ paths:
                 $ref: '#/components/schemas/ForkSessionAcceptedResponse'
         default:
           $ref: '#/components/responses/Error'
+  '/api/v1/sessions/{sid}/prompts':
+    get:
+      operationId: listSessionPrompts
+      summary: 查询会话当前活跃与排队中的 prompt 列表
+      tags: [sessions]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: sid
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 当前活跃 prompt 与排队列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: integer }
+                  msg: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      active: {}
+                      queued:
+                        type: array
+                        items: { type: object }
+                    required: [active, queued]
+                  request_id: { type: string }
+        default:
+          $ref: '#/components/responses/Error'
   '/api/v1/sessions/{sid}/agents/{aid}/queue:order':
     post:
       operationId: queueOrder

@@ -51,6 +51,12 @@ func (s *Service) GetContextSummary(ctx context.Context, p tenancy.Principal, se
 		"/sessions/"+url.PathEscape(sessionID)+"/context/summary", q)
 }
 
+// ListPrompts proxies GET /sessions/{sid}/prompts (active + queued prompts).
+func (s *Service) ListPrompts(ctx context.Context, p tenancy.Principal, sessionID string) (json.RawMessage, error) {
+	return s.proxySessionGet(ctx, p, sessionID,
+		"/sessions/"+url.PathEscape(sessionID)+"/prompts", url.Values{})
+}
+
 // GetContextItems proxies GET /sessions/{sid}/context/items.
 func (s *Service) GetContextItems(ctx context.Context, p tenancy.Principal, sessionID string, query url.Values) (json.RawMessage, error) {
 	return s.proxySessionGet(ctx, p, sessionID,

@@ -118,6 +118,7 @@ func (h *Handler) register(r chi.Router) {
 	r.Post("/sessions/{sid}/prompts:steer", h.handleSteerPrompts)
 	r.Post("/sessions/{sid}/steer", h.handleSteerDirect)
 
+	r.Get("/sessions/{session_id}/prompts", h.handleListPrompts)
 	r.Get("/sessions/{session_id}/context/summary", h.handleContextSummary)
 	r.Get("/sessions/{session_id}/context/items", h.handleContextItems)
 	r.Get("/sessions/{session_id}/context/items/{item_id}", h.handleContextItem)
@@ -739,6 +740,19 @@ func filterQuery(in url.Values, allowed ...string) url.Values {
 		}
 	}
 	return out
+}
+
+func (h *Handler) handleListPrompts(w http.ResponseWriter, r *http.Request) {
+	p, ok := h.requirePrincipal(w, r)
+	if !ok {
+		return
+	}
+	data, err := h.svc.ListPrompts(r.Context(), p, chi.URLParam(r, "session_id"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeOK(w, r, data)
 }
 
 func (h *Handler) handleContextSummary(w http.ResponseWriter, r *http.Request) {
