@@ -45,6 +45,7 @@ import (
 	"github.com/simiooo/kimimi-gateway/internal/interactions"
 	"github.com/simiooo/kimimi-gateway/internal/jobs"
 	"github.com/simiooo/kimimi-gateway/internal/locks"
+	"github.com/simiooo/kimimi-gateway/internal/permadmin"
 	"github.com/simiooo/kimimi-gateway/internal/preview"
 	"github.com/simiooo/kimimi-gateway/internal/projects"
 	"github.com/simiooo/kimimi-gateway/internal/prompting"
@@ -309,6 +310,13 @@ func NewApp(ctx context.Context, cfg config.Config, opts ...Option) (*App, error
 		return fail(fmt.Errorf("new tenancy resolver: %w", err))
 	}
 	app.resolver = resolver
+	resolver.Groups = aclStore
+	resolver.UserPolicies = aclStore
+	if savedPolicy, perr := aclStore.GetInstancePolicy(context.Background()); perr == nil && strings.TrimSpace(savedPolicy) != "" {
+		if serr := resolver.SetUnclaimedPolicy(savedPolicy); serr != nil {
+			app.logger.Warn("stored unclaimed policy invalid, keeping config default")
+		}
+	}
 	pathPolicy, err := tenancy.NewPathPolicy(cfg.Projects.AllowedParentRoots)
 	if err != nil {
 		return fail(fmt.Errorf("new path policy: %w", err))
@@ -1272,6 +1280,14 @@ func (a *App) buildHandler() (http.Handler, error) {
 		if err := mergeHandler(pr, newModelAdminProxyRouter(modelAdminProxyConfig{
 			userFromReq: userFromReq,
 			upstream:    a.upClient,
+		})); err != nil {
+			buildErr = err
+			return
+		}
+		if err := mergeHandler(pr, permadmin.NewHandler(permadmin.Config{
+			Store:       a.aclStore,
+			Resolver:    a.resolver,
+			UserFromReq: userFromReq,
 		})); err != nil {
 			buildErr = err
 			return

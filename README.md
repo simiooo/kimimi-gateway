@@ -109,6 +109,16 @@ curl -fsS -X POST http://127.0.0.1:18800/api/v1/auth/login \
 
 用户对象仅返回 `user_id`、`username`、`system_role`、`disabled`、`created_at_ms`、`updated_at_ms`，绝不包含 `password_hash`。非 admin 访问 `/api/v1/admin/*` 返回 403 `42010`；未认证、token 无效或账号已停用返回 401 `40101`（`40105`/`40106`/`40107` 永不使用 HTTP 401）。注意 `40105`/`40106`/`40107` 是本模块新增的账号管理业务码，客户端按业务码与 `details.reason`（`USER_NOT_FOUND`/`LAST_ADMIN_PROTECTED`/`CANNOT_DISABLE_SELF`）分支处理。
 
+### 实例权限管理（仅 Gateway admin）
+
+- 真实生效位置：所有规则都在 `tenancy.Resolver.Resolve` 单一鉴权收口内执行（REST、WS、文件系统、草稿与列表过滤均走该入口），修改后下一次请求即生效，**无需用户重新登录或刷新 token**（系统角色 `admin` 始终全权旁路，规则只作用于普通成员）。
+- 接口（前缀 `/api/v1/admin/permissions`，非 admin 返回 `403 42010` `details.reason=ADMIN_REQUIRED`）：
+  - `GET /overview`：返回当前 `policy.unclaimed_policy`、用户组（含成员 ID）、用户策略映射、用户项目角色、组项目角色与已知项目列表。
+  - `PUT /policy` body `{"unclaimed_policy":"admin_only|viewer|open|editor|owner:<uid>"}`：实例未认领资源默认规则；`viewer` 为新增的「全体成员默认可读」档。持久化到 `instance_policy_kv` 并原子热更新 Resolver，重启后自动恢复。
+  - `PUT /users/{user_id}/policy` body `{"access_mode":"inherit|read_only|denied","unclaimed_policy":""|"admin_only"|"viewer"|"open"|"editor"}`：特定用户规则。`read_only` 剥离全部写/元数据/ACL 管理能力并把角色降到只读；`denied` 拒绝该用户全部非管理员资源访问（可再配 `PUT /admin/users/{id}` 改系统角色）。重置为 `inherit` 会删除覆盖行回归正常 ACL。
+  - 用户组：`POST /groups`、`PUT/DELETE /groups/{id}`、`PUT /groups/{id}/members`（`{"user_ids":[...]}` 单事务全量替换且要求所有用户真实存在，含非法用户整批 400 不落部分结果）、`PUT /groups/{id}/projects/{workspace_id}`（`{"role":"viewer|editor|"}`）、`PUT /groups/{id}/sessions/{session_id}`。删除组在同一事务内清理成员表、项目/会话组 ACL 授权，不留孤儿权限。
+- 安全不变量：组在项目 ACL 与用户项目 ACL 取最高角色，但**组只授予 `viewer`/`editor`（不可授予 `owner`）**，从而不破坏「最后一个项目所有者不可被移除/降级」不变量。纯组 ACL 认领的项目视为已认领，不落入 `open` 未认领兜底。组内成员新增/移除下一次请求立即生效。
+- 对应客户端页面：电脑详情 → Gateway 账户 →「权限管理」（原只读「权限规则说明」保留为页内图标入口）。
 ### Kimi 官方账户与模型供应商管理代理（仅 Gateway admin）
 
 用于 App「电脑详情 → Kimi 官方账户 / 模型供应商」远程管理被控机上的 Kimi CLI，全部要求 Gateway `admin`（非 admin 一律 `403` + `42010` + `details.reason=ADMIN_REQUIRED`，未登录 `401`），显式白名单透传到上游同名 `/api/v1/...` 接口，非白名单路径仍返回 `403 42012`：

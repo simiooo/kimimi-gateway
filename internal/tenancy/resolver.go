@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 )
 
 // ACLStore is the storage abstraction needed by Resolver. The store package
@@ -36,17 +37,42 @@ type ACLStore interface {
 //
 //	""            -> treated as "admin_only" (secure default)
 //	"admin_only"  -> only system admins can see/use them
+//	"viewer"      -> every registered user gets read-only viewer access
 //	"open"        -> every registered user gets read+write as editor (no ACL admin)
+//	"editor"      -> alias of "open"
 //	"owner:<uid>" -> only <uid> is treated as owner; everyone else is denied
 type PolicyConfig struct {
 	UnclaimedPolicy string
 }
 
 // Resolver is the single authorization entry point for REST/WS/fs/draft
-// operations.
+// operations. Policy updates and optional group/user-policy lookups are safe
+// for concurrent use.
 type Resolver struct {
-	Store  ACLStore
-	Config PolicyConfig
+	Store        ACLStore
+	Config       PolicyConfig
+	Groups       GroupACLStore
+	UserPolicies UserPolicyStore
+	mu           sync.RWMutex
+}
+
+// SetUnclaimedPolicy validates and atomically updates the instance unclaimed
+// policy so runtime admin changes apply on the next request without restart.
+func (r *Resolver) SetUnclaimedPolicy(raw string) error {
+	if _, err := parseUnclaimedPolicy(raw); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.Config.UnclaimedPolicy = raw
+	r.mu.Unlock()
+	return nil
+}
+
+// UnclaimedPolicy returns the current effective instance unclaimed policy.
+func (r *Resolver) UnclaimedPolicy() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.Config.UnclaimedPolicy
 }
 
 // NewResolver validates cfg and constructs a Resolver.
@@ -63,6 +89,7 @@ const (
 	unclaimedAdminOnly unclaimedKind = iota
 	unclaimedOpen
 	unclaimedOwner
+	unclaimedViewer
 )
 
 type unclaimedPolicy struct {
@@ -74,8 +101,10 @@ func parseUnclaimedPolicy(raw string) (unclaimedPolicy, error) {
 	switch {
 	case raw == "" || raw == "admin_only":
 		return unclaimedPolicy{kind: unclaimedAdminOnly}, nil
-	case raw == "open":
+	case raw == "open" || raw == "editor":
 		return unclaimedPolicy{kind: unclaimedOpen}, nil
+	case raw == "viewer":
+		return unclaimedPolicy{kind: unclaimedViewer}, nil
 	case strings.HasPrefix(raw, "owner:"):
 		uid := strings.TrimPrefix(raw, "owner:")
 		if uid == "" || strings.TrimSpace(uid) != uid {
@@ -85,6 +114,13 @@ func parseUnclaimedPolicy(raw string) (unclaimedPolicy, error) {
 	default:
 		return unclaimedPolicy{}, fmt.Errorf("%w: %q", ErrInvalidUnclaimedPolicy, raw)
 	}
+}
+
+// ValidateUnclaimedPolicy validates an unclaimed policy string without mutating
+// any resolver.
+func ValidateUnclaimedPolicy(raw string) error {
+	_, err := parseUnclaimedPolicy(raw)
+	return err
 }
 
 func contextErr(ctx context.Context) error {
@@ -145,6 +181,24 @@ func (r *Resolver) Resolve(ctx context.Context, p Principal, ref ResourceRef) (D
 		workspaceID = ws
 	}
 
+	var userPolicy UserPolicy
+	if r.UserPolicies != nil && strings.TrimSpace(p.UserID) != "" {
+		up, err := r.UserPolicies.UserPolicyForUser(ctx, p.UserID)
+		if err != nil {
+			return denyDecision(ReasonACLDenied), err
+		}
+		userPolicy = up
+		if userPolicy.AccessMode == UserAccessDenied {
+			return denyDecision(ReasonUserPolicyDenied), nil
+		}
+	}
+	wrap := func(d Decision, err error) (Decision, error) {
+		if err != nil {
+			return d, err
+		}
+		return applyUserAccessMode(d, userPolicy.AccessMode), nil
+	}
+
 	if sessionID != "" {
 		mode, found, err := r.Store.SessionACLMode(ctx, sessionID)
 		if err != nil {
@@ -153,7 +207,7 @@ func (r *Resolver) Resolve(ctx context.Context, p Principal, ref ResourceRef) (D
 		if found {
 			switch mode {
 			case "members":
-				return r.resolveSessionMembers(ctx, p, sessionID, workspaceID)
+				return wrap(r.resolveSessionMembers(ctx, p, sessionID, workspaceID))
 			case "inherited", "":
 				// Fall through to project ACL inheritance.
 			default:
@@ -162,7 +216,41 @@ func (r *Resolver) Resolve(ctx context.Context, p Principal, ref ResourceRef) (D
 		}
 	}
 
-	return r.resolveProject(ctx, p, workspaceID)
+	return wrap(r.resolveProject(ctx, p, workspaceID, userPolicy.UnclaimedPolicy))
+}
+
+func projectRoleDecision(role Role, reason string) Decision {
+	switch role {
+	case RoleViewer:
+		return Decision{Allowed: true, Role: RoleViewer, CanRead: true, Reason: reason}
+	case RoleEditor:
+		return Decision{
+			Allowed: true, Role: RoleEditor, CanRead: true, CanWrite: true,
+			CanManageMetadata: true, Reason: reason,
+		}
+	case RoleOwner:
+		return Decision{
+			Allowed: true, Role: RoleOwner, CanRead: true, CanWrite: true,
+			CanManageMetadata: true, CanManageACL: true, Reason: reason,
+		}
+	default:
+		return denyDecision(ReasonACLDenied)
+	}
+}
+
+func sessionMemberRoleDecision(role Role) Decision {
+	switch role {
+	case RoleViewer:
+		return Decision{Allowed: true, Role: RoleViewer, CanRead: true, Reason: ReasonSessionMember}
+	case RoleEditor, RoleOwner:
+		// session custom ACL grants viewer|editor semantics (never CanManageACL).
+		return Decision{
+			Allowed: true, Role: role, CanRead: true, CanWrite: true,
+			CanManageMetadata: true, Reason: ReasonSessionMember,
+		}
+	default:
+		return denyDecision(ReasonACLDenied)
+	}
 }
 
 func (r *Resolver) resolveSessionMembers(ctx context.Context, p Principal, sessionID, workspaceID string) (Decision, error) {
@@ -170,42 +258,24 @@ func (r *Resolver) resolveSessionMembers(ctx context.Context, p Principal, sessi
 	if err != nil {
 		return denyDecision(ReasonACLDenied), err
 	}
-	if found {
-		switch role {
-		case RoleViewer:
-			return Decision{
-				Allowed: true,
-				Role:    RoleViewer,
-				CanRead: true,
-				Reason:  ReasonSessionMember,
-			}, nil
-		case RoleEditor:
-			return Decision{
-				Allowed:           true,
-				Role:              RoleEditor,
-				CanRead:           true,
-				CanWrite:          true,
-				CanManageMetadata: true,
-				Reason:            ReasonSessionMember,
-			}, nil
-		case RoleOwner:
-			// session_members only defines viewer|editor; an owner row still
-			// grants content collaboration but never ACL administration.
-			return Decision{
-				Allowed:           true,
-				Role:              RoleOwner,
-				CanRead:           true,
-				CanWrite:          true,
-				CanManageMetadata: true,
-				Reason:            ReasonSessionMember,
-			}, nil
-		default:
-			return denyDecision(ReasonACLDenied), nil
+	if r.Groups != nil {
+		groupRole, gerr := r.Groups.SessionGroupAccess(ctx, sessionID, p.UserID)
+		if gerr != nil {
+			return denyDecision(ReasonACLDenied), gerr
+		}
+		if groupRole.Level() > role.Level() {
+			role = groupRole
+		}
+		if role != RoleNone {
+			found = true
 		}
 	}
+	if found {
+		return sessionMemberRoleDecision(role), nil
+	}
 
-	// Not in the custom member list: never inherit the project role for
-	// content access. Only a project owner retains management (members/ACL).
+	// Not in custom member/group list: never inherit project role for content
+	// access. Only a project owner retains management (members/ACL).
 	if workspaceID == "" {
 		return denyDecision(ReasonACLDenied), nil
 	}
@@ -224,54 +294,56 @@ func (r *Resolver) resolveSessionMembers(ctx context.Context, p Principal, sessi
 	return denyDecision(ReasonACLDenied), nil
 }
 
-func (r *Resolver) resolveProject(ctx context.Context, p Principal, workspaceID string) (Decision, error) {
+func (r *Resolver) resolveProject(ctx context.Context, p Principal, workspaceID, unclaimedOverride string) (Decision, error) {
 	if workspaceID == "" {
 		return denyDecision(ReasonInvalidResource), ErrInvalidResource
 	}
-	role, found, err := r.Store.ProjectMembership(ctx, workspaceID, p.UserID)
+	userRole, userFound, err := r.Store.ProjectMembership(ctx, workspaceID, p.UserID)
 	if err != nil {
 		return denyDecision(ReasonACLDenied), err
 	}
-	if found {
-		switch role {
-		case RoleViewer:
-			return Decision{
-				Allowed: true,
-				Role:    RoleViewer,
-				CanRead: true,
-				Reason:  ReasonProjectInherited,
-			}, nil
-		case RoleEditor:
-			return Decision{
-				Allowed:           true,
-				Role:              RoleEditor,
-				CanRead:           true,
-				CanWrite:          true,
-				CanManageMetadata: true,
-				Reason:            ReasonProjectInherited,
-			}, nil
-		case RoleOwner:
-			return Decision{
-				Allowed:           true,
-				Role:              RoleOwner,
-				CanRead:           true,
-				CanWrite:          true,
-				CanManageMetadata: true,
-				CanManageACL:      true,
-				Reason:            ReasonProjectInherited,
-			}, nil
-		default:
-			return denyDecision(ReasonACLDenied), nil
+	role := userRole
+	groupClaimed := false
+	var groupRole Role
+	if r.Groups != nil {
+		var hasGroupACL bool
+		var gerr error
+		groupRole, hasGroupACL, gerr = r.Groups.ProjectGroupAccess(ctx, workspaceID, p.UserID)
+		if gerr != nil {
+			return denyDecision(ReasonACLDenied), gerr
+		}
+		groupClaimed = hasGroupACL
+		if groupRole.Level() > role.Level() {
+			role = groupRole
 		}
 	}
+	claimed := userFound || groupClaimed
+	if claimed {
+		d := projectRoleDecision(role, ReasonProjectInherited)
+		if role != RoleNone && groupClaimed && userRole.Level() < groupRole.Level() {
+			d.Reason = ReasonGroupInherited
+		}
+		return d, nil
+	}
 
-	policy, err := parseUnclaimedPolicy(r.Config.UnclaimedPolicy)
+	rawPolicy := strings.TrimSpace(unclaimedOverride)
+	if rawPolicy == "" {
+		rawPolicy = r.UnclaimedPolicy()
+	}
+	policy, err := parseUnclaimedPolicy(rawPolicy)
 	if err != nil {
 		return denyDecision(ReasonACLDenied), err
 	}
 	switch policy.kind {
 	case unclaimedAdminOnly:
 		return denyDecision(ReasonUnclaimedAdminOnlyDenied), nil
+	case unclaimedViewer:
+		return Decision{
+			Allowed: true,
+			Role:    RoleViewer,
+			CanRead: true,
+			Reason:  ReasonUnclaimedViewer,
+		}, nil
 	case unclaimedOpen:
 		return Decision{
 			Allowed:           true,
@@ -295,7 +367,7 @@ func (r *Resolver) resolveProject(ctx context.Context, p Principal, workspaceID 
 		}
 		return denyDecision(ReasonUnclaimedOwnerDenied), nil
 	default:
-		return denyDecision(ReasonACLDenied), fmt.Errorf("%w: %q", ErrInvalidUnclaimedPolicy, r.Config.UnclaimedPolicy)
+		return denyDecision(ReasonACLDenied), fmt.Errorf("%w: %q", ErrInvalidUnclaimedPolicy, rawPolicy)
 	}
 }
 

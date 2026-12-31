@@ -73,7 +73,7 @@ type UpstreamConfig struct {
 }
 
 type TenancyConfig struct {
-	UnclaimedPolicy string `yaml:"unclaimed_policy"` // admin_only (default) | open | owner:<user_id>
+	UnclaimedPolicy string `yaml:"unclaimed_policy"` // admin_only (default) | viewer | open | owner:<user_id>
 }
 
 type ProjectsConfig struct {
