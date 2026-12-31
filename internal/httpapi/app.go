@@ -32,6 +32,7 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/uptrace/bun"
 
+	"crypto/subtle"
 	"github.com/simiooo/kimimi-gateway/internal/adminapi"
 	"github.com/simiooo/kimimi-gateway/internal/attachments"
 	"github.com/simiooo/kimimi-gateway/internal/auth"
@@ -47,6 +48,7 @@ import (
 	"github.com/simiooo/kimimi-gateway/internal/preview"
 	"github.com/simiooo/kimimi-gateway/internal/projects"
 	"github.com/simiooo/kimimi-gateway/internal/prompting"
+	"github.com/simiooo/kimimi-gateway/internal/selfupdate"
 	"github.com/simiooo/kimimi-gateway/internal/sessions"
 	"github.com/simiooo/kimimi-gateway/internal/store"
 	"github.com/simiooo/kimimi-gateway/internal/supervisor"
@@ -176,6 +178,9 @@ type App struct {
 	hub             *gatewayws.Hub
 	hubPtr          atomic.Pointer[gatewayws.Hub]
 	adminSvc        *adminapi.Service
+	selfUpdateCtrl  *selfupdate.Controller
+	serveMu         sync.Mutex
+	serveCancel     context.CancelFunc
 
 	handler http.Handler
 
@@ -632,6 +637,7 @@ func NewApp(ctx context.Context, cfg config.Config, opts ...Option) (*App, error
 		},
 	})
 	app.adminSvc = adminSvc
+	app.selfUpdateCtrl = selfupdate.NewController(filepath.Join(dataDir, "selfupdate"), version.Version, nil)
 
 	hookSecret, err := autorecover.LoadOrCreateHookSecret(dataDir)
 	if err != nil {
@@ -913,7 +919,12 @@ func (a *App) ListenAndServe(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := a.Start(ctx); err != nil {
+	serveCtx, serveCancel := context.WithCancel(ctx)
+	defer serveCancel()
+	a.serveMu.Lock()
+	a.serveCancel = serveCancel
+	a.serveMu.Unlock()
+	if err := a.Start(serveCtx); err != nil {
 		_ = a.Close()
 		return err
 	}
@@ -942,13 +953,13 @@ func (a *App) ListenAndServe(ctx context.Context) error {
 		errCh <- srv.Serve(ln)
 	}()
 	if a.onListening != nil {
-		a.emitStartupSummary(ctx, addrs)
+		a.emitStartupSummary(serveCtx, addrs)
 	}
 	_ = supervisor.SdNotify("READY=1")
-	go supervisor.NotifyWatchdogTicker(ctx)
+	go supervisor.NotifyWatchdogTicker(serveCtx)
 
 	select {
-	case <-ctx.Done():
+	case <-serveCtx.Done():
 		_ = a.Close()
 		select {
 		case err := <-errCh:
@@ -965,6 +976,33 @@ func (a *App) ListenAndServe(ctx context.Context) error {
 		}
 		return err
 	}
+}
+
+func (a *App) handleSupervisorStop(w http.ResponseWriter, r *http.Request) {
+	tok := os.Getenv("KIMIMI_SUPERVISOR_TOKEN")
+	if tok == "" {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "disabled"})
+		return
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Supervisor-Token")), []byte(tok)) != 1 {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden"})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"stopping": true})
+	go func() {
+		time.Sleep(60 * time.Millisecond)
+		a.serveMu.Lock()
+		cancel := a.serveCancel
+		a.serveMu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+	}()
 }
 
 func (a *App) emitStartupSummary(ctx context.Context, addrs AdvertisedAddresses) {
@@ -1142,6 +1180,7 @@ func (a *App) buildHandler() (http.Handler, error) {
 	r.Get("/healthz", func(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": version.Version})
 	})
+	r.Post("/internal/supervisor/stop", a.handleSupervisorStop)
 	r.Get("/readyz", func(w http.ResponseWriter, req *http.Request) {
 		if !a.ready.Load() || !a.migrations || a.st == nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
@@ -1223,6 +1262,10 @@ func (a *App) buildHandler() (http.Handler, error) {
 			return
 		}
 		if err := mergeHandler(pr, adminapi.NewHandler(a.adminSvc, userFromReq)); err != nil {
+			buildErr = err
+			return
+		}
+		if err := mergeHandler(pr, selfupdate.NewAdminHandler(a.selfUpdateCtrl, userFromReq)); err != nil {
 			buildErr = err
 			return
 		}

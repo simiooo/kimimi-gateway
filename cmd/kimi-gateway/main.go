@@ -14,6 +14,7 @@ import (
 	"github.com/simiooo/kimimi-gateway/internal/autorecover"
 	"github.com/simiooo/kimimi-gateway/internal/config"
 	"github.com/simiooo/kimimi-gateway/internal/httpapi"
+	"github.com/simiooo/kimimi-gateway/internal/selfupdate"
 	"github.com/simiooo/kimimi-gateway/internal/version"
 )
 
@@ -43,6 +44,22 @@ func main() {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		if err := runServe(ctx, cfg, *cfgPath, os.Stdout, resolveCLILang(*langFlag)); err != nil {
+			fmt.Fprintln(os.Stderr, t.serveErrPrefix, err)
+			os.Exit(1)
+		}
+	case "supervise":
+		t := textFor(resolveCLILang(preScanLangArg(args)))
+		fs := flag.NewFlagSet("supervise", flag.ContinueOnError)
+		cfgPath := fs.String("config", os.Getenv("KIMI_GATEWAY_CONFIG"), t.flagConfigDesc)
+		if err := fs.Parse(args); err != nil {
+			os.Exit(2)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := selfupdate.RunSupervisor(ctx, selfupdate.SupervisorConfig{
+			ConfigPath: *cfgPath,
+			ExtraArgs:  fs.Args(),
+		}); err != nil {
 			fmt.Fprintln(os.Stderr, t.serveErrPrefix, err)
 			os.Exit(1)
 		}

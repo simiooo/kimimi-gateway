@@ -131,7 +131,17 @@ curl -fsS http://127.0.0.1:18800/readyz
 journalctl --user -u kimimi-gateway -f       # 查看日常日志（日志走 stderr；首次启动信息卡在上次启动的 stdout 记录中）
 ```
 
-升级：先备份 `<data_dir>` 数据库目录 → 替换 `~/.local/bin/kimimi-gateway` → `systemctl --user restart kimimi-gateway`（二进制启动自动执行版本化 SQL 迁移）→ 检查 `/readyz`。
+升级（支持一键在线自更新，也可手动）：默认服务已使用 `supervise` 托管模式，可在 App 的「管理后台 → 版本更新」或调用管理员接口一键检查并更新，也可手动备份 `<data_dir>` 数据库目录 → 替换 `~/.local/bin/kimimi-gateway` → `systemctl --user restart kimimi-gateway`。
+
+#### 托管自更新（`supervise`，Windows / macOS / Linux 通用）
+
+- 把启动命令中的 `serve` 换成 `supervise` 即可开启托管模式（上面 2.1/2.2/2.3 的配置均已默认使用 `supervise`）。外层 `supervise` 进程作为常驻父监督器，拉起 `versions/<版本>/` 下的子进程对外提供服务。
+- 管理后台接口（需系统管理员权限）：
+  - `GET /api/v1/admin/update`：查询当前版本、托管状态与最近一次更新状态（`idle`/`queued`/`applying`/`succeeded`/`rolled_back`/`failed`）。
+  - `POST /api/v1/admin/update:check`：检查 GitHub Releases 最新版本（含 prerelease）及当前系统架构是否有对应安装包。
+  - `POST /api/v1/admin/update`：触发更新，body `{"version":"latest"}` 或指定版本如 `{"version":"0.2.0-alpha.13"}`。非托管 `serve` 模式下返回 `409` + `SUPERVISOR_REQUIRED`。
+- 行为保证：先下载并通过 `SHA256SUMS.txt` 强校验、解包到独立版本目录并执行 `version` 冒烟验证，全部通过后才原子切换指针并重启**网关自身的子进程**；新进程 `/readyz` 就绪且 `/healthz` 版本匹配才算成功，超时或健康检查失败自动回滚到旧版本目录并恢复服务；Windows 通过 Job Object 保证监督器退出时子进程一并清理。整个过程**只操作网关进程，绝不重启或修改 Kimi CLI (`kimi web`) 进程**。
+- 边界说明：普通版本更新无需重启父监督器；仅当 `supervise` 父监督器自身程序逻辑升级时，需要重启一次对应自启动服务（`systemctl --user restart kimimi-gateway` / `launchctl kickstart -k` / 重启任务计划）以加载新父进程。
 
 ### 2.2 macOS：`launchd` LaunchAgent
 
@@ -148,7 +158,7 @@ cat > ~/Library/LaunchAgents/com.kimimi.gateway.plist <<EOF
   <key>ProgramArguments</key>
   <array>
     <string>$HOME/.local/bin/kimimi-gateway</string>
-    <string>serve</string>
+    <string>supervise</string>
     <string>--config</string>
     <string>$HOME/.config/kimimi-gateway/config.yaml</string>
   </array>
@@ -180,13 +190,13 @@ copy kimimi-gateway\kimimi-gateway.exe "%USERPROFILE%\.local\bin\kimimi-gateway.
 copy kimimi-gateway\config.example.yaml "%USERPROFILE%\.config\kimimi-gateway\config.yaml"
 
 schtasks /Create /TN "kimimi-gateway" /SC ONLOGON /RL LIMITED ^
-  /TR "\"%USERPROFILE%\.local\bin\kimimi-gateway.exe\" serve --config \"%USERPROFILE%\.config\kimimi-gateway\config.yaml\"" /F
+  /TR "\"%USERPROFILE%\.local\bin\kimimi-gateway.exe\" supervise --config \"%USERPROFILE%\.config\kimimi-gateway\config.yaml\"" /F
 schtasks /Run /TN "kimimi-gateway"
 schtasks /Query /TN "kimimi-gateway" /V /FO LIST
 curl http://127.0.0.1:18800/readyz
 ```
 
-停止：`schtasks /End /TN "kimimi-gateway"`；删除自启：`schtasks /Delete /TN "kimimi-gateway" /F`。
+停止：`schtasks /End /TN "kimimi-gateway"`（若子进程未随父进程退出，可再执行 `taskkill /IM kimimi-gateway.exe /F`）；删除自启：`schtasks /Delete /TN "kimimi-gateway" /F`。
 
 ### 2.4 Docker / Kubernetes（云原生容器编排）
 
@@ -263,11 +273,11 @@ readinessProbe:
   - 执行 `loginctl enable-linger "$USER"` 使退出 SSH 后进程继续运行；
   - 用 `systemctl --user is-enabled kimimi-gateway`（须输出 `enabled`）、`systemctl --user is-active kimimi-gateway`（须输出 `active`）验证；若我用的是 rootless 不支持 user bus 的环境，先向我说明再改用显式指定 `User=` 与 `Environment=HOME=` 的系统级 unit。
 - **macOS（`launchd` 用户级 LaunchAgent）**：
-  - 创建 `~/Library/LaunchAgents/com.kimimi.gateway.plist`（`RunAtLoad=true`、`KeepAlive=true`、`ThrottleInterval=5`，`ProgramArguments` 写绝对路径 `<HOME>/.local/bin/kimimi-gateway serve --config <HOME>/.config/kimimi-gateway/config.yaml`，标准输出与错误日志写到 `~/Library/Logs/`）；
+  - 创建 `~/Library/LaunchAgents/com.kimimi.gateway.plist`（`RunAtLoad=true`、`KeepAlive=true`、`ThrottleInterval=5`，`ProgramArguments` 写绝对路径 `<HOME>/.local/bin/kimimi-gateway supervise --config <HOME>/.config/kimimi-gateway/config.yaml`，标准输出与错误日志写到 `~/Library/Logs/`）；
   - 用 `launchctl bootstrap gui/$(id -u) <plist>`（或兼容 `launchctl load -w`）加载；
   - 用 `launchctl print gui/$(id -u)/com.kimimi.gateway` 验证服务已加载运行。
 - **Windows（任务计划程序当前用户登录自启，无需管理员）**：
-  - 用 `schtasks /Create /TN "kimimi-gateway" /SC ONLOGON /RL LIMITED /TR "\"<exe绝对路径>\" serve --config \"<config绝对路径>\"" /F` 注册；
+  - 用 `schtasks /Create /TN "kimimi-gateway" /SC ONLOGON /RL LIMITED /TR "\"<exe绝对路径>\" supervise --config \"<config绝对路径>\"" /F` 注册；
   - 执行 `schtasks /Run /TN "kimimi-gateway"` 启动并用 `schtasks /Query /TN "kimimi-gateway"` 验证状态为 Running。
 
 ### 第 5 步：云原生探针与指标逐项验收

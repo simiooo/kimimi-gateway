@@ -185,9 +185,12 @@ jobs:
           ### 安装（Linux 用户级 systemd 推荐）
           1. 解压对应架构 tar.gz，将包内 kimimi-gateway 复制到 ~/.local/bin/kimimi-gateway 并 chmod +x
           2. 复制 config.example.yaml 到 ~/.config/kimimi-gateway/config.yaml 并按需修改 upstream.base_url
-          3. 复制 kimimi-gateway.service 到 ~/.config/systemd/user/kimimi-gateway.service
+          3. 复制 kimimi-gateway.service（默认以 supervise 托管模式启动）到 ~/.config/systemd/user/kimimi-gateway.service
           4. 执行 systemctl --user daemon-reload && systemctl --user enable --now kimimi-gateway
           5. 如希望退出登录后继续运行：loginctl enable-linger \$USER
+
+          ### 托管自更新（Windows / macOS / Linux）
+          将启动命令 serve 改为 supervise（Windows 任务计划、macOS launchd、Linux systemd 通用），即可在客户端管理后台或 POST /api/v1/admin/update 一键检查并更新网关：SHA-256 强校验、健康检查失败自动回滚，只重启网关自身子进程，绝不触碰 Kimi CLI 进程。
 
           ### 说明
           本包由 GitHub Actions 自动测试与交叉编译产出，支持多实例协同、会话同步、文件变动历史与云原生探针。

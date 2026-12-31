@@ -7,7 +7,7 @@ Wants=network-online.target
 Type=notify
 WorkingDirectory=%h
 Environment=KIMI_GATEWAY_CONFIG=%h/.config/kimimi-gateway/config.yaml
-ExecStart=%h/.local/bin/kimimi-gateway serve
+ExecStart=%h/.local/bin/kimimi-gateway supervise
 Restart=always
 RestartSec=3
 TimeoutStartSec=60
