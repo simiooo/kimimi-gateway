@@ -780,7 +780,7 @@ func (e *Engine) handshakeAgent(
 		}
 		readyCursor := encodeCursor(epoch, watermarkSeq)
 		head := headMarkerMap(readyCursor, updatedAtMs, lastTurnID)
-		ready := newFrame("sync.ready", map[string]any{
+		readyPayload := map[string]any{
 			"session_id":  sessionID,
 			"agent_id":    agentID,
 			"mode":        "delta",
@@ -788,7 +788,15 @@ func (e *Engine) handshakeAgent(
 			"head_marker": head,
 			"epoch":       epoch,
 			"current_seq": watermarkSeq,
-		})
+		}
+		if latest, lerr := e.journal.LatestStateFrames(ctx, sessionID, agentID, []string{"agent", "context", "queue"}); lerr == nil && len(latest) > 0 {
+			statesMap := make(map[string]any, len(latest))
+			for k, v := range latest {
+				statesMap[k] = v
+			}
+			readyPayload["states"] = statesMap
+		}
+		ready := newFrame("sync.ready", readyPayload)
 		evList := make([]map[string]any, 0, len(events))
 		for _, ev := range events {
 			var evPayload map[string]any
@@ -827,6 +835,20 @@ func (e *Engine) handshakeAgent(
 		states := snap.States
 		if states == nil {
 			states = map[string]any{}
+		}
+		if latest, lerr := e.journal.LatestStateFrames(ctx, sessionID, agentID, []string{"agent"}); lerr == nil {
+			if agentState, ok := latest["agent"]; ok {
+				mergedAgent := map[string]any{}
+				if existing, ok := states["agent"].(map[string]any); ok {
+					for k, v := range existing {
+						mergedAgent[k] = v
+					}
+				}
+				for k, v := range agentState {
+					mergedAgent[k] = v
+				}
+				states["agent"] = mergedAgent
+			}
 		}
 		headTurn := lastTurnID
 		if headTurn == "" {

@@ -236,7 +236,7 @@ func TestSteerStripsGatewayPrivateFieldsAndSingleFlight(t *testing.T) {
 	env.sessionACL("s1", "ws1", "inherited", nil)
 	env.fake.setHandler(func(ctx context.Context, method, path string, body []byte) (*upstream.UpstreamResponse, error) {
 		switch {
-		case method == http.MethodPost && path == "/sessions/s1/prompts::steer":
+		case method == http.MethodPost && path == "/sessions/s1/prompts:steer":
 			return okResp(map[string]any{"steered": true, "prompt_ids": []string{"p1"}}), nil
 		case method == http.MethodPost && path == "/sessions/s1/steer":
 			return okResp(map[string]any{"prompt_id": "p1", "status": "running"}), nil
@@ -253,7 +253,7 @@ func TestSteerStripsGatewayPrivateFieldsAndSingleFlight(t *testing.T) {
 	})
 	require.Equalf(t, 200, rec.Code, rec.Body.String())
 	require.Equal(t, 0, eb.Code)
-	call := env.fake.find(http.MethodPost, "/sessions/s1/prompts::steer")
+	call := env.fake.find(http.MethodPost, "/sessions/s1/prompts:steer")
 	require.NotNil(t, call)
 	_, hasMode := call.RawMap["mode"]
 	_, hasRev := call.RawMap["base_queue_rev"]

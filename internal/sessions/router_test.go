@@ -159,7 +159,7 @@ func TestHandlerColonRoutesReachHandlersAndUpstreamPaths(t *testing.T) {
 			return okResp(map[string]any{"agent_id": "a2"}), nil
 		case method == http.MethodPost && path == "/sessions/s1/agents/a1:close":
 			return okResp(map[string]any{"closed": true}), nil
-		case method == http.MethodPost && path == "/sessions/s1/prompts::steer":
+		case method == http.MethodPost && path == "/sessions/s1/prompts:steer":
 			return okResp(map[string]any{"steered": true, "prompt_ids": []string{"p1"}}), nil
 		case method == http.MethodPost && path == "/sessions/s1/agents/a1/queue/p1:move":
 			return okResp(map[string]any{}), nil
@@ -200,7 +200,7 @@ func TestHandlerColonRoutesReachHandlersAndUpstreamPaths(t *testing.T) {
 	rec, envBody = env.request(http.MethodPost, "/api/v1/sessions/s1/prompts:steer", "alice", map[string]any{"prompt_ids": []string{"p1"}}, nil)
 	require.Equalf(t, 200, rec.Code, rec.Body.String())
 	require.Equal(t, 0, envBody.Code)
-	require.NotNil(t, env.fake.find(http.MethodPost, "/sessions/s1/prompts::steer"))
+	require.NotNil(t, env.fake.find(http.MethodPost, "/sessions/s1/prompts:steer"))
 
 	// queue:order parses aid cleanly.
 	rec, envBody = env.request(http.MethodPost, "/api/v1/sessions/s1/agents/a1/queue:order", "alice",

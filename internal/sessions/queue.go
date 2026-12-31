@@ -452,7 +452,7 @@ func steerAgentIDFromBody(body map[string]any) string {
 }
 
 // Steer proxies a steer request upstream behind a per-(session,agent)
-// single-flight lock. direct=false targets /prompts::steer (prompt_ids);
+// single-flight lock. direct=false targets /prompts:steer (prompt_ids);
 // direct=true targets /steer (direct steer message).
 func (s *Service) Steer(ctx context.Context, p tenancy.Principal, sessionID string, body map[string]any, direct bool) (json.RawMessage, error) {
 	if sessionID == "" {
@@ -477,7 +477,7 @@ func (s *Service) Steer(ctx context.Context, p tenancy.Principal, sessionID stri
 	}
 	defer rel()
 	clean := sanitizeSteerBody(body)
-	path := "/sessions/" + url.PathEscape(sessionID) + "/prompts::steer"
+	path := "/sessions/" + url.PathEscape(sessionID) + "/prompts:steer"
 	if direct {
 		path = "/sessions/" + url.PathEscape(sessionID) + "/steer"
 	}

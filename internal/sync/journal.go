@@ -3,8 +3,10 @@ package sync
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -213,6 +215,48 @@ func (j *journalStore) EventsAfter(ctx context.Context, sessionID, agentID strin
 			return nil, err
 		}
 		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+// LatestStateFrames returns the most recent payload per requested event type
+// at the current journal head for a (session, agent) channel. Only replace-style
+// state frame types (agent, context, queue) should be requested.
+func (j *journalStore) LatestStateFrames(ctx context.Context, sessionID, agentID string, types []string) (map[string]map[string]any, error) {
+	out := make(map[string]map[string]any, len(types))
+	if len(types) == 0 {
+		return out, nil
+	}
+	placeholders := make([]string, len(types))
+	args := make([]any, 0, len(types)+2)
+	args = append(args, sessionID, agentID)
+	for i, t := range types {
+		placeholders[i] = "?"
+		args = append(args, t)
+	}
+	rows, err := j.db.QueryContext(ctx,
+		`SELECT event_type, payload_json
+		 FROM event_journal
+		 WHERE session_id = ? AND agent_id = ? AND event_type IN (`+strings.Join(placeholders, ",")+`)
+		 ORDER BY seq DESC`,
+		args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var eventType, payloadJSON string
+		if err := rows.Scan(&eventType, &payloadJSON); err != nil {
+			return nil, err
+		}
+		if _, exists := out[eventType]; exists {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(payloadJSON), &m); err != nil || m == nil {
+			continue
+		}
+		out[eventType] = m
 	}
 	return out, rows.Err()
 }
