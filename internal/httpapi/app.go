@@ -1269,6 +1269,13 @@ func (a *App) buildHandler() (http.Handler, error) {
 			buildErr = err
 			return
 		}
+		if err := mergeHandler(pr, newModelAdminProxyRouter(modelAdminProxyConfig{
+			userFromReq: userFromReq,
+			upstream:    a.upClient,
+		})); err != nil {
+			buildErr = err
+			return
+		}
 		syncHTTP := gwsync.NewHTTPHandler(a.syncEngine, userFromReq)
 		if registrar, ok := syncHTTP.(interface{ RegisterRoutes(chi.Router) }); ok {
 			registrar.RegisterRoutes(pr)
