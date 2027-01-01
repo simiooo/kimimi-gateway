@@ -1220,6 +1220,7 @@ func (a *App) buildHandler() (http.Handler, error) {
 				"gateway_version":             version.Version,
 				"gateway_instance_id":         a.instanceID,
 				"instance_name":               instancename.DisplayName(a.instanceID),
+				"hostname":                    instancename.Hostname(),
 				"sync_protocol_version":       version.SyncProtocolVersion,
 				"min_supported_sync_protocol": 1,
 			},
@@ -1379,6 +1380,7 @@ func decorateMetaBody(raw []byte, instanceID string) []byte {
 		return raw
 	}
 	data["instance_name"] = instancename.DisplayName(instanceID)
+	data["hostname"] = instancename.Hostname()
 	encoded, err := json.Marshal(env)
 	if err != nil {
 		return raw
